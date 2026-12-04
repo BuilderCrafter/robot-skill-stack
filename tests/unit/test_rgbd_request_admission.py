@@ -28,7 +28,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.factories=[];self.captures=[]
         def capture(backend,provider,**options):
             self.assertFalse(self.backend.robot.actions)
-            self.captures.append(provider())
+            self.captures.append((backend.updates, provider()))
             return capture_frozen_rgbd_world(backend,provider,support_capture=lambda *a,**k:support(),**options)
         def factory(*a,**k):self.factories.append(True);return self.planner
         self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',obstacle_source='frozen_rgbd',
@@ -64,10 +64,12 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_fresh_current_source_deterministically_waits_for_one_new_publication(self):
         initial=self.source.snapshot();self.assertTrue(initial.health['fresh'])
         result=await self.strategy.move_to_pose_async(self.target)
-        self.assertTrue(result.ok);audit=result.details['rgbd_source_admission']
-        self.assertEqual(audit['initial_identity'][1],initial.revision)
-        self.assertEqual(audit['selected_identity'][1],initial.revision+1)
-        self.assertEqual(audit['updates'],1);self.assertEqual(len(self.captures),1)
+        self.assertTrue(result.ok)
+        frozen = self.strategy.last_plan_trace['frozen_rgbd']
+        self.assertEqual((frozen.generation, frozen.revision), (initial.generation, initial.revision+1))
+        self.assertEqual(result.details['rgbd_source_admission']['selected_identity'],
+                         (frozen.generation, frozen.revision, frozen.timestamp))
+        self.assertEqual(self.captures, [(1, self.source)])
         self.assertEqual(result.details['planning_source_captures'],1)
         self.assertTrue(self.backend.robot.actions)
 
@@ -145,9 +147,8 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_selected_geometry_rejection_is_not_an_exposure_search(self):
         def rejected(backend):self.fixture.clock[0]+=.1;self.publish('rejected')
         self.backend.on_update=rejected
-        result=await self.failed('planning_source_reconstruction')
-        self.assertEqual(len(self.captures),1)
-        self.assertEqual(result.details['rgbd_source_admission']['updates'],1)
+        await self.failed('planning_source_reconstruction')
+        self.assertEqual(self.captures, [(1, self.source)])
         self.assertEqual(self.source.health['published'],3)
 
     async def test_selected_publication_expiring_during_capture_is_not_retried(self):
@@ -200,8 +201,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.backend.on_update=late
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
-        self.assertEqual(result.details['rgbd_source_admission']['updates'],2)
-        self.assertEqual(len(self.captures),1)
+        self.assertEqual(self.captures, [(2, self.source)])
 
     async def test_empty_inference_does_not_search_and_keeps_occupied_cells(self):
         def empty(backend):self.fixture.clock[0]+=.1;self.publish('empty')

@@ -2,56 +2,46 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import math
 import threading
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from robot_skill_stack.common.types import GripperState
+from robot_skill_stack.common.types import GripperState, Pose
 from robot_skill_stack.manipulation.backend import BackendResult
-from robot_skill_stack.manipulation.motion.joint_route import (
-    PlanningFailure, simulation_progress,
-)
-from .franka_joints import map_arm_joints
-from .global_solver import execution_solver_scope
+from robot_skill_stack.manipulation.motion import MappingSource, MappingSourceProvider
+from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, simulation_progress
 from .collision_model import load_enhanced_collision_model, validate_model_selection
+from .franka_joints import map_arm_joints
+from .frozen_rgbd import capture_frozen_rgbd_world
+from .global_solver import execution_solver_scope
+from .lula_global import LulaGlobalPlanner
+from .static_world import StaticWorldSnapshot, capture_static_world
+
+if TYPE_CHECKING:
+    from isaacsim.core.utils.types import ArticulationAction
+    from robot_skill_stack.world.spatial_mapping import MappingReadView
+    from ..franka_backend import IsaacFrankaBackend
+    from .global_solver import PositionIterationLease, _UnchangedSolver
 
 
-def _action(**kwargs):
+def _action(**kwargs) -> ArticulationAction:
     from isaacsim.core.utils.types import ArticulationAction
     return ArticulationAction(**kwargs)
 
 
-def _snapshot(backend):
-    import omni.usd
-    from .static_world import capture_static_world
-    return capture_static_world(omni.usd.get_context().get_stage(),
-                                robot_prim_path=backend.robot.prim_path)
-
-
-def _planner(backend, **kwargs):
-    from .lula_global import LulaGlobalPlanner
-    return LulaGlobalPlanner(backend, **kwargs)
-
-
-def _frozen_rgbd_snapshot(backend, provider, *, max_obstacles, representation='occupied'):
-    from .frozen_rgbd import capture_frozen_rgbd_world
-    return capture_frozen_rgbd_world(backend, provider, max_obstacles=max_obstacles, representation=representation)
-
-
-def _distribution(values):
-    return dict(count=len(values), **({} if not values else {
-        key: float(np.percentile(values, percentile))
-        for key, percentile in (("p50", 50), ("p95", 95), ("p99", 99), ("worst", 100))}))
+def _snapshot(backend: IsaacFrankaBackend) -> StaticWorldSnapshot:
+    return capture_static_world(robot_prim_path=backend.robot.prim_path)
 
 
 class GlobalRrtStrategy:
-    """Plan once, validate before moving, and preserve the seven-joint route.
+    """Plan against one frozen world and follow the validated trajectory on Kit.
 
-    The selected static or camera-derived world is captured once. Mapping may
-    continue publishing independently, but never refreshes the active plan.
-    No Cartesian RMPflow fallback, worker thread or joint teleport is used.
+    Live mapping can publish throughout execution. The trace retains the exact
+    planning snapshot and, for RGB-D, its original camera publication.
     """
     supports_contact_motion = False
     tracking_limit_rad = .15
@@ -62,14 +52,17 @@ class GlobalRrtStrategy:
     terminal_velocity_limit_rad_s = .01
     terminal_settle_seconds = .25
 
-    def __init__(self, backend, *, seed=123456, max_iterations=10000,
-                 collision_model='stock',
-                 obstacle_source='static', mapping_source_provider=None, max_obstacles=64,
-                 rgbd_representation='occupied',
-                 planner_factory=_planner, world_capture=_snapshot,
-                 rgbd_world_capture=_frozen_rgbd_snapshot,
-                 action_factory=_action, clock=time.perf_counter,
-                 solver_scope_factory=execution_solver_scope):
+    def __init__(
+        self, backend: IsaacFrankaBackend, *, seed: int = 123456, max_iterations: int = 10000,
+        collision_model: str = 'stock', obstacle_source: str = 'static',
+        mapping_source_provider: MappingSourceProvider | None = None, max_obstacles: int = 64,
+        rgbd_representation: str = 'occupied',
+        planner_factory: Callable[..., LulaGlobalPlanner] = LulaGlobalPlanner,
+        world_capture: Callable[[IsaacFrankaBackend], StaticWorldSnapshot] = _snapshot,
+        rgbd_world_capture: Callable[..., tuple[StaticWorldSnapshot, MappingReadView]] = capture_frozen_rgbd_world,
+        action_factory: Callable[..., ArticulationAction] = _action, clock: Callable[[], float] = time.perf_counter,
+        solver_scope_factory: Callable = execution_solver_scope,
+    ) -> None:
         self._backend = backend
         self.seed, self.max_iterations = seed, max_iterations
         self.collision_model = validate_model_selection(collision_model)
@@ -87,51 +80,52 @@ class GlobalRrtStrategy:
         self._mapping_source_provider, self._rgbd_world_capture = mapping_source_provider, rgbd_world_capture
         self._planner_factory, self._world_capture = planner_factory, world_capture
         self._action, self._clock = action_factory, clock
-        self._solver_scope_factory, self._solver_scope = solver_scope_factory, None
+        self._solver_scope_factory = solver_scope_factory
+        self._solver_scope: PositionIterationLease | _UnchangedSolver | None = None
         self._owner, self._closed, self._epoch = threading.get_ident(), False, 0
-        self._active_planner = self._last_action = None
+        self._active_planner: LulaGlobalPlanner | None = None
+        self._last_action: ArticulationAction | None = None
         self._state = "ready"
-        self._details, self.last_plan_trace = {}, {}
+        self._details: dict = {}
+        self.last_plan_trace: dict[str, StaticWorldSnapshot | MappingReadView] = {}
 
     @property
-    def diagnostics(self):
+    def diagnostics(self) -> dict[str, object]:
         return dict(self._details, state=self._state, closed=self._closed,
                     motion_strategy="global", seed=self.seed, max_iterations=self.max_iterations,
                     global_collision_model=self.collision_model, global_obstacle_source=self.obstacle_source,
                     global_rgbd_representation=self.rgbd_representation)
 
     @property
-    def mapping_source_provider(self):
+    def mapping_source_provider(self) -> MappingSourceProvider | None:
         return self._mapping_source_provider
 
-    async def _await_rgbd_source(self, epoch):
-        """Select the first new accepted observation; never inspect its boxes."""
+    async def _await_rgbd_source(self, epoch: int) -> tuple[MappingSource, tuple[int, int, float]]:
+        """Bind the first new accepted publication by generation, revision and acquisition time."""
         started = self._clock()
-        audit = dict(policy='first_new_accepted_publication', timeout_seconds=5., updates=0)
+        audit = {}
         self._details['rgbd_source_admission'] = audit
         try:
             source = self._mapping_source_provider()
             generation = source.generation
             health = source.health
-            first, failures = health['published'], health['failures']
-            view = source.snapshot()
-            audit['initial_identity'] = (generation, view.revision, view.timestamp)
+            initial_publications, initial_failures = health['published'], health['failures']
             while True:
                 self._live(epoch)
                 health = source.health
-                if source.generation != generation or health['published'] < first:
+                if source.generation != generation or health['published'] < initial_publications:
                     raise PlanningFailure('planning_source_generation_changed',
                         'RGB-D mapping changed generation while awaiting a source.')
                 if (health.get('closed') or health.get('status') == 'error'
-                        or health['failures'] != failures):
+                        or health['failures'] != initial_failures):
                     raise PlanningFailure('planning_source_unavailable',
                         'RGB-D mapping became unavailable during source admission.')
                 remaining = 5.-(self._clock()-started)
                 if remaining <= 0:
                     raise PlanningFailure('planning_source_timeout',
                         'No new accepted RGB-D publication within five seconds.')
-                if health['published'] > first:
-                    if health['published'] != first+1 or health.get('fresh') is not True:
+                if health['published'] > initial_publications:
+                    if health['published'] != initial_publications+1 or health.get('fresh') is not True:
                         raise PlanningFailure('planning_source_changed',
                             'The first new RGB-D publication is no longer uniquely usable.')
                     view = source.snapshot()
@@ -147,7 +141,6 @@ class GlobalRrtStrategy:
                 except asyncio.TimeoutError as error:
                     raise PlanningFailure('planning_source_timeout',
                         'No new accepted RGB-D publication within five seconds.') from error
-                audit['updates'] += 1
         except PlanningFailure:
             raise
         except Exception as error:
@@ -156,8 +149,8 @@ class GlobalRrtStrategy:
         finally:
             audit['wait_seconds'] = self._clock()-started
 
-    def _capture_world(self, admitted=None):
-        self._details['planning_source_captures'] = self._details.get('planning_source_captures', 0)+1
+    def _capture_world(self, admitted: tuple[MappingSource, tuple[int, int, float]] | None) -> StaticWorldSnapshot:
+        self._details['planning_source_captures'] += 1
         if self.obstacle_source == 'static':
             return self._world_capture(self._backend)
         provider, expected = self._mapping_source_provider, None
@@ -173,42 +166,45 @@ class GlobalRrtStrategy:
             raise PlanningFailure('planning_source_changed', 'RGB-D publication changed after source admission.')
         self.last_plan_trace['frozen_rgbd'] = view
         self._details['planning_source'] = snapshot.source_metadata
-        self._details['planning_source_frozen'] = True
         return snapshot
 
-    def _assert_owner(self):
+    def _assert_owner(self) -> None:
         if threading.get_ident() != self._owner:
             raise RuntimeError("Global strategy must remain on its owning Kit thread")
 
-    def _failure(self, error):
+    def _failure(self, error: PlanningFailure) -> BackendResult:
         self._state = "failed"
         self._details.update(error.details)
         self._details.update(failure_code=error.code, failure_message=str(error))
-        return BackendResult(False, str(error),
-            timed_out=error.code == "execution_timeout", details=self.diagnostics)
+        return BackendResult(False, str(error), timed_out=error.code == "execution_timeout")
 
-    def _live(self, epoch):
+    def _live(self, epoch: int) -> None:
         if self._closed or epoch != self._epoch:
             raise PlanningFailure("lifecycle_invalidated", "Global strategy was closed or invalidated.")
         if not self._backend.world.is_playing() or not self._backend.is_ready:
             raise PlanningFailure("lifecycle_invalidated", "Simulation stopped or articulation was invalidated.")
 
-    def _hold(self, action):
+    def _hold(self, action: ArticulationAction) -> None:
         self._backend.robot.apply_action(self._action(
             joint_positions=np.asarray(action.joint_positions).copy(),
             joint_velocities=np.zeros_like(action.joint_positions, dtype=float),
             joint_indices=np.asarray(action.joint_indices).copy()))
 
-    async def move_to_pose_async(self, target, position_tolerance=None,
-                                 orientation_tolerance=None, grasp_check=None):
+    async def move_to_pose_async(self, target: Pose, position_tolerance: float | None = None,
+                                 orientation_tolerance: float | None = None,
+                                 grasp_check: Callable[[], BackendResult | None] | None = None) -> BackendResult:
+        """Plan synchronously at the measured start, then execute and settle in physics time."""
         self._assert_owner()
         backend = self._backend
         self._details, self.last_plan_trace = {}, {}
-        epoch, planner, last_action, primary = self._epoch, None, None, None
+        epoch = self._epoch
+        planner = last_action = cancelled = None
         solver_scope = model = None
         stop_at_measured_configuration = False
-        result, wall_start = None, None
-        intervals, tracking, elapsed = [], [], 0.
+        result: BackendResult | None = None
+        wall_start = None
+        elapsed, commanded_updates = 0., 0
+        max_tracking_error: float | None = None
         initial_time = initial_index = None
         pos_tol = backend.position_tolerance if position_tolerance is None else position_tolerance
         ori_tol = backend.orientation_tolerance if orientation_tolerance is None else orientation_tolerance
@@ -244,9 +240,7 @@ class GlobalRrtStrategy:
                     raise PlanningFailure('unsupported_payload', 'Grasp state changed during RGB-D source admission.')
                 self._details['gripper_contract'] = model.check_gripper(backend.robot)
             self._state = "capturing_world"
-            started = self._clock()
             snapshot = self._capture_world(admitted)
-            self._details["snapshot_seconds"] = self._clock()-started
             self.last_plan_trace["snapshot"] = snapshot
             self._live(epoch)
             model_options = {} if model is None else dict(collision_model=self.collision_model)
@@ -261,14 +255,14 @@ class GlobalRrtStrategy:
             initial_time, initial_index = float(backend.world.current_time), int(backend.world.current_time_step_index)
             base_position, base_orientation = backend.robot.get_world_pose()
             self._state = "planning"
+            plan = None
             started = self._clock()
-            self._details["planning_blocks_owner_loop"] = True
             try:
                 plan = planner.plan(target, start_q, snapshot,
                     position_tolerance=pos_tol, orientation_tolerance=ori_tol)
             finally:
                 self._details["planning_and_validation_wall_seconds"] = self._clock()-started
-            self._details.update(plan.diagnostics)
+                self._details.update(planner.diagnostics if plan is None else plan.diagnostics)
             self._live(epoch)
             if model is not None:
                 planned_hash = plan.diagnostics.get('sdk_configuration_sha256', {}).get('robot_description_path')
@@ -289,45 +283,25 @@ class GlobalRrtStrategy:
                 current = backend.get_end_effector_pose()
                 position_error = float(np.linalg.norm(current.position-target.position))
                 orientation_error = backend._quat_error(current.orientation, target.orientation)
+                self._details.update(position_error_m=position_error,
+                    orientation_error_rad=orientation_error, trajectory_duration_seconds=0.)
                 if position_error > pos_tol or orientation_error > ori_tol:
                     raise PlanningFailure("final_pose_failure", "No-motion plan failed the actual full-pose check.")
-                self._details.update(position_error_m=position_error,
-                    orientation_error_rad=orientation_error, trajectory_duration_seconds=0.,
-                    commanded_updates=0)
-                self.last_plan_trace.update(joint_names=names, joint_indices=indices.tolist(),
-                    route=np.asarray(plan.route).tolist(), trajectory=[], commanded=[], actual=[])
                 self._state = "succeeded"
-                result = BackendResult(True, "Robot already satisfies the validated full pose.", details=self.diagnostics)
+                result = BackendResult(True, "Robot already satisfies the validated full pose.")
                 return result
             if not math.isfinite(duration) or duration <= 0 or duration > 120.:
                 raise PlanningFailure("trajectory_generation_failure", "Trajectory duration is invalid or exceeds the bounded execution window.")
-            self._details.update(trajectory_duration_seconds=duration, joint_names=list(names),
-                joint_indices=indices.tolist(), start_q=start_q.tolist(),
-                tracking_limit_rad=self.tracking_limit_rad,
-                tracking_grace_seconds=self.tracking_grace_seconds,
-                tracking_abort_rad=self.tracking_abort_rad,
-                terminal_velocity_limit_rad_s=self.terminal_velocity_limit_rad_s,
-                terminal_settle_seconds=self.terminal_settle_seconds,
-                execution_uses_physics_time=True, static_snapshot_refreshes=0,
-                maximum_control_updates=backend.max_motion_steps)
-            self.last_plan_trace.update(joint_names=names, joint_indices=indices.tolist(),
-                route=np.asarray(plan.route).tolist(), trajectory=[], commanded=[], actual=[])
-            for stamp in np.linspace(0., duration, min(6001, int(math.ceil(duration/.01))+1)):
-                q, qd = plan.trajectory.get_joint_targets(float(stamp))
-                self.last_plan_trace["trajectory"].append(dict(time=float(stamp),
-                    q=np.asarray(q).tolist(), qd=np.asarray(qd).tolist()))
+            self._details["trajectory_duration_seconds"] = duration
             solver_scope = self._solver_scope_factory(backend)
             self._solver_scope = solver_scope
             self._details["execution_solver"] = dict(solver_scope.diagnostics)
             self._state = "executing"
-            wall_start = last_wall = self._clock()
+            wall_start = self._clock()
             last_progress_wall, previous_time, previous_index = wall_start, initial_time, initial_index
             bad_tracking_since = None
             terminal_settled_since = None
-            complete = False
             terminal_commanded = False
-            elapsed = 0.
-            exhausted_updates = True
             for step in range(backend.max_motion_steps):
                 self._live(epoch)
                 if model is not None:
@@ -345,8 +319,7 @@ class GlobalRrtStrategy:
                 if self._clock()-wall_start > max(15., 5.*duration+10.):
                     raise PlanningFailure("execution_timeout", "Trajectory execution exceeded its wall-clock watchdog.")
                 if elapsed > duration+self.settle_seconds:
-                    exhausted_updates = False
-                    break
+                    raise PlanningFailure("final_pose_failure", "Trajectory ended without satisfying final joint, pose and velocity checks.")
                 if step and not advanced:
                     await backend._next_update()
                     continue
@@ -364,69 +337,51 @@ class GlobalRrtStrategy:
                 actual_velocity = np.asarray(backend.robot.get_joint_velocities(), dtype=float)[indices]
                 if actual_velocity.shape != (7,) or not np.isfinite(actual_velocity).all():
                     raise PlanningFailure("execution_failure", "Measured arm joint velocity is unavailable.")
-                velocity_error = float(np.max(np.abs(actual_velocity)))
-                self._details["measured_arm_velocity_rad_s"] = velocity_error
-                error = float(np.max(np.abs(actual-q)))
-                if not np.isfinite(actual).all() or error > self.tracking_abort_rad:
+                arm_speed = float(np.max(np.abs(actual_velocity)))
+                self._details["measured_arm_velocity_rad_s"] = arm_speed
+                tracking_error = float(np.max(np.abs(actual-q)))
+                if math.isfinite(tracking_error):
+                    max_tracking_error = max(max_tracking_error or 0., tracking_error)
+                if not np.isfinite(actual).all() or tracking_error > self.tracking_abort_rad:
                     raise PlanningFailure("tracking_failure", "Joint tracking exceeded the immediate abort bound.",
-                                          {"tracking_error_rad": error})
-                tracking.append(error)
-                if error > self.tracking_limit_rad:
+                                          {"tracking_error_rad": tracking_error})
+                if tracking_error > self.tracking_limit_rad:
                     bad_tracking_since = sim_time if bad_tracking_since is None else bad_tracking_since
                     if sim_time-bad_tracking_since >= self.tracking_grace_seconds:
                         raise PlanningFailure("tracking_failure", "Joint tracking remained outside the declared bound.",
-                                              {"tracking_error_rad": error})
+                                              {"tracking_error_rad": tracking_error})
                 else:
                     bad_tracking_since = None
                 current = backend.get_end_effector_pose()
                 pos_error = float(np.linalg.norm(current.position-target.position))
                 ori_error = float(backend._quat_error(current.orientation, target.orientation))
                 self._details.update(position_error_m=pos_error, orientation_error_rad=ori_error)
-                self.last_plan_trace["actual"].append(dict(sim_time=sim_time,
-                    q=actual.tolist(), tcp=np.asarray(current.position).tolist(),
-                    tracking_error_rad=error))
                 terminal_valid = (terminal_commanded and elapsed >= duration and pos_error <= pos_tol
-                        and ori_error <= ori_tol and error <= .05
-                        and velocity_error <= self.terminal_velocity_limit_rad_s)
+                        and ori_error <= ori_tol and tracking_error <= .05
+                        and arm_speed <= self.terminal_velocity_limit_rad_s)
                 if terminal_valid:
                     terminal_settled_since = sim_time if terminal_settled_since is None else terminal_settled_since
                     if sim_time-terminal_settled_since >= self.terminal_settle_seconds:
-                        complete = True
-                        exhausted_updates = False
                         break
                 else:
                     terminal_settled_since = None
                 last_action = self._action(joint_positions=q, joint_velocities=qd, joint_indices=indices)
                 backend.robot.apply_action(last_action)
+                commanded_updates += 1
                 terminal_commanded = terminal_commanded or elapsed >= duration
                 self._last_action = last_action
-                stamp = self._clock()
-                if self.last_plan_trace["commanded"]:
-                    intervals.append(1000.*(stamp-last_wall))
-                last_wall = stamp
-                self.last_plan_trace["commanded"].append(dict(sim_time=sim_time, q=q.tolist(), qd=qd.tolist()))
                 await backend._next_update()
-                if grasp_check is not None:
-                    failure = grasp_check()
-                    if failure is not None:
-                        raise PlanningFailure("unsupported_payload", "Grasp state changed during unsupported carrying motion.")
-            self._details.update(execution_wall_seconds=self._clock()-wall_start,
-                execution_sim_seconds=elapsed, control_interval_ms=_distribution(intervals),
-                joint_tracking_error_rad=_distribution(tracking),
-                commanded_updates=len(self.last_plan_trace["commanded"]))
-            if not complete:
-                if exhausted_updates:
-                    raise PlanningFailure("execution_timeout", "Trajectory exceeded the backend's control-update budget.")
-                raise PlanningFailure("final_pose_failure", "Trajectory ended without satisfying final joint, pose and velocity checks.")
+                if grasp_check is not None and grasp_check() is not None:
+                    raise PlanningFailure("unsupported_payload", "Grasp state changed during unsupported carrying motion.")
+            else:
+                raise PlanningFailure("execution_timeout", "Trajectory exceeded the backend's control-update budget.")
             self._state = "succeeded"
-            result = BackendResult(True, "Global joint trajectory reached the requested pose.", details=self.diagnostics)
-            return result
+            result = BackendResult(True, "Global joint trajectory reached the requested pose.")
         except PlanningFailure as error:
             stop_at_measured_configuration = error.code == 'unsupported_gripper_configuration'
             result = self._failure(error)
-            return result
         except asyncio.CancelledError as error:
-            primary = error
+            cancelled = error
             self._state = "cancelled"
             self._details["failure_message"] = str(error)
             raise
@@ -435,10 +390,11 @@ class GlobalRrtStrategy:
                     "execution_failure" if self._state == "executing" else "planning_failure")
             result = self._failure(PlanningFailure(code,
                 f"Global {code}: {type(error).__name__}: {error}"))
-            return result
         finally:
             errors = []
+            self._details["final_hold"] = False
             try:
+                # Lifecycle invalidation can make even a zero-velocity hold stale.
                 can_hold = (last_action is not None and epoch == self._epoch and not self._closed
                     and backend.is_ready and backend.world.is_playing()
                     and float(backend.world.current_time) >= initial_time
@@ -447,6 +403,7 @@ class GlobalRrtStrategy:
                 can_hold = False
             if can_hold:
                 try:
+                    # A gripper rejection requires a hold at the measured arm configuration.
                     if stop_at_measured_configuration:
                         indices = np.asarray(last_action.joint_indices)
                         measured = np.asarray(backend.robot.get_joint_positions(), dtype=float)[indices]
@@ -458,8 +415,6 @@ class GlobalRrtStrategy:
                     self._details["final_hold"] = True
                 except Exception as error:
                     errors.append(error)
-            else:
-                self._details["final_hold"] = False
             if solver_scope is not None:
                 try:
                     solver_scope.close()
@@ -470,31 +425,33 @@ class GlobalRrtStrategy:
                     errors.append(error)
             self._last_action = None
             if planner is not None:
-                self._details.update(planner.diagnostics)
                 try:
                     planner.close()
                 except Exception as error:
                     errors.append(error)
             self._active_planner = None
+            self._details["commanded_updates"] = commanded_updates
             if wall_start is not None:
                 self._details.update(execution_wall_seconds=self._clock()-wall_start,
-                    execution_sim_seconds=elapsed, control_interval_ms=_distribution(intervals),
-                    joint_tracking_error_rad=_distribution(tracking),
-                    commanded_updates=len(self.last_plan_trace.get("commanded", ())))
-            if primary is not None:
-                for error in errors:
-                    primary.add_note(f"Global cleanup also failed: {error}")
-            elif errors:
-                if result is not None:
+                    execution_sim_seconds=elapsed, max_tracking_error_rad=max_tracking_error)
+            if errors:
+                self._details["cleanup_errors"] = [str(error) for error in errors]
+                if cancelled is not None:
+                    for error in errors:
+                        cancelled.add_note(f"Global cleanup also failed: {error}")
+                elif result is not None:
+                    if not result.ok:
+                        self._details["primary_failure"] = dict(code=self._details["failure_code"], message=result.message)
                     result.ok, result.message = False, f"Global cleanup failed: {errors[0]}"
-                    self._details["failure_code"] = "cleanup_failure"
+                    self._details.update(failure_code="cleanup_failure", failure_message=result.message)
                     self._state = "failed"
                 else:
                     raise errors[0]
             if result is not None:
-                result.details.update(self.diagnostics)
+                result.details = self.diagnostics
+        return result
 
-    def close(self):
+    def close(self) -> None:
         self._assert_owner()
         if self._closed:
             if self._solver_scope is not None:

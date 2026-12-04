@@ -76,6 +76,7 @@ class Planner:
         self.closed, self.error, self.close_error = False, None, False
         self.no_motion, self.calls = False, []
         self.diagnostics = {"rrt_seconds": .01}
+        self.trajectory = SimpleNamespace(get_joint_targets=lambda t: (np.full(7, .1*t), np.full(7, .1)))
 
     def plan(self, target, start, snapshot, **kwargs):
         self.calls.append((target, start.copy(), kwargs))
@@ -83,9 +84,8 @@ class Planner:
             raise self.error
         duration = 0. if self.no_motion else 1.
         diagnostics = dict(self.diagnostics, already_at_goal=self.no_motion)
-        trajectory = SimpleNamespace(get_joint_targets=lambda t: (np.full(7, .1*t), np.full(7, .1)))
         return SimpleNamespace(joint_names=ARM, route=np.array([np.zeros(7), np.full(7, .1)]),
-            trajectory=trajectory, duration=duration, diagnostics=diagnostics)
+            trajectory=self.trajectory, duration=duration, diagnostics=diagnostics)
 
     def close(self):
         self.closed = True
@@ -162,8 +162,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.factory_calls, [dict(seed=123456, max_iterations=10000,
             collision_model='enhanced')])
         np.testing.assert_array_equal(self.backend.robot.q[[0, 8]], [.003, .003])
-        self.assertEqual(result.details['terminal_velocity_limit_rad_s'], .01)
-        self.assertEqual(result.details['terminal_settle_seconds'], .25)
+        self.assertAlmostEqual(result.details['execution_sim_seconds'], 1.35)
         self.assertTrue(self.solver_scopes[0].closed)
 
     async def test_enhanced_fingers_changed_during_planning_reject_before_commands(self):
@@ -224,7 +223,16 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.robot.actions, [])
         self.assertEqual(self.snapshot_calls, 0)
 
-    async def test_joint_execution_uses_physics_time_and_preserves_gripper(self):
+    async def test_trajectory_is_sampled_only_for_physics_feedback_and_preserves_gripper(self):
+        start = self.backend.world.current_time
+        stamps = []
+        targets = self.planner.trajectory.get_joint_targets
+        def sample(stamp):
+            self.assertTrue(self.solver_scopes, "Executor sampled the plan before solver activation")
+            self.assertEqual(stamp, min(self.backend.world.current_time - start, 1.))
+            stamps.append(stamp)
+            return targets(stamp)
+        self.planner.trajectory.get_joint_targets = sample
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok, result.message)
         self.assertEqual(self.snapshot_calls, 1)
@@ -234,6 +242,14 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(np.array_equal(self.backend.robot.q[[0, 8]], [.04, .04]))
         for action in self.backend.robot.actions:
             self.assertEqual(tuple(action.joint_indices), (7, 6, 5, 4, 3, 2, 1))
+        # The final feedback sample confirms settling. Only the cleanup hold follows it.
+        commands = self.backend.robot.actions[:-1]
+        self.assertEqual(len(stamps), self.backend.updates + 1)
+        self.assertEqual(result.details["commanded_updates"], len(commands))
+        for stamp, action in zip(stamps[:-1], commands, strict=True):
+            q, qd = targets(stamp)
+            np.testing.assert_array_equal(action.joint_positions, q)
+            np.testing.assert_array_equal(action.joint_velocities, qd if stamp < 1. else np.zeros(7))
         self.assertTrue(np.all(self.backend.robot.actions[-1].joint_velocities == 0))
         self.assertTrue(np.allclose(self.backend.robot.actions[-1].joint_positions, .1))
         self.assertGreaterEqual(result.details["execution_sim_seconds"], 1.)
@@ -265,6 +281,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.ok)
             self.assertEqual(result.details["failure_code"], code)
             self.assertGreaterEqual(result.details["planning_and_validation_wall_seconds"], 0.)
+            self.assertEqual(result.details["commanded_updates"], 0)
             self.assertFalse(result.details["final_hold"])
             self.assertTrue(self.planner.closed)
         self.assertEqual(self.backend.robot.actions, [])
@@ -285,6 +302,8 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertEqual(self.strategy.diagnostics["state"], "cancelled")
+        self.assertEqual(self.strategy.diagnostics["commanded_updates"], 1)
+        self.assertEqual(len(self.backend.robot.actions), 2)
         self.assertTrue(self.planner.closed)
         self.assertTrue(np.all(self.backend.robot.actions[-1].joint_velocities == 0))
         self.assertTrue(self.solver_scopes[0].closed)
@@ -315,6 +334,8 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             trajectory=SimpleNamespace(get_joint_targets=lambda t: (np.full(7, t), np.ones(7))))
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details["failure_code"], "tracking_failure")
+        self.assertEqual(result.details["max_tracking_error_rad"], result.details["tracking_error_rad"])
+        self.assertEqual(result.details["commanded_updates"], len(self.backend.robot.actions) - 1)
         self.assertTrue(result.details["final_hold"])
         self.assertTrue(self.planner.closed)
 
@@ -333,18 +354,23 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.robot.actions, [])
         self.assertTrue(self.planner.closed)
         self.assertEqual(self.solver_scopes, [])
+        wrong_orientation = Pose([0, 0, 0], [0., 1., 0, 0])
+        rejected = await self.strategy.move_to_pose_async(wrong_orientation)
+        self.assertEqual(rejected.details["failure_code"], "final_pose_failure")
+        self.assertAlmostEqual(rejected.details["orientation_error_rad"], np.pi)
+        self.assertEqual(rejected.details["commanded_updates"], 0)
+        self.assertEqual(self.backend.robot.actions, [])
 
     async def test_success_waits_for_measured_velocity_within_original_settle_window(self):
-        self.backend.robot.qd[1:8] = .2
+        self.backend.robot.qd[1:8] = .011
         def settle(backend):
             if backend.world.current_time >= 2.5:
-                backend.robot.qd[:] = 0.
+                backend.robot.qd[1:8] = .01
         self.backend.on_update = settle
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok, result.message)
-        self.assertGreaterEqual(result.details['execution_sim_seconds'], 1.5)
-        self.assertEqual(result.details['terminal_velocity_limit_rad_s'], .01)
-        self.assertEqual(result.details['measured_arm_velocity_rad_s'], 0.)
+        self.assertAlmostEqual(result.details['execution_sim_seconds'], 1.85)
+        self.assertEqual(result.details['measured_arm_velocity_rad_s'], .01)
         self.assertEqual(self.strategy.settle_seconds, 3.)
         self.assertTrue(self.solver_scopes[0].closed)
 
@@ -366,7 +392,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok, result.message)
         self.assertGreaterEqual(result.details['execution_sim_seconds'], 1.85)
-        self.assertEqual(result.details['terminal_settle_seconds'], .25)
         self.assertEqual(self.strategy.settle_seconds, 3.)
 
     async def test_invalid_measured_velocity_fails_before_first_command_and_restores_scope(self):
@@ -407,10 +432,12 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.strategy._solver_scope_factory = lambda backend: lease
         first = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(first.details['failure_code'], 'cleanup_failure')
+        self.assertFalse(first.details['execution_solver']['original_session_opinion_restored'])
         self.assertIs(self.strategy._solver_scope, lease)
         before = len(self.backend.robot.actions)
         second = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(second.details['failure_code'], 'cleanup_failure')
+        self.assertEqual(second.details['commanded_updates'], 0)
         self.assertEqual(len(self.backend.robot.actions), before)
         self.assertIs(self.strategy._solver_scope, lease)
         self.strategy._solver_scope_factory = original_factory
@@ -444,6 +471,23 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertFalse(result.ok)
         self.assertEqual(result.details["failure_code"], "cleanup_failure")
+
+    async def test_rejected_command_and_hold_are_excluded_even_if_planner_cleanup_fails(self):
+        self.planner.close_error = True
+        apply = self.backend.robot.apply_action
+        def reject_second_command(action):
+            if self.backend.updates == 1 and np.any(action.joint_velocities):
+                raise RuntimeError("arm command rejected")
+            apply(action)
+        self.backend.robot.apply_action = reject_second_command
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertEqual(result.details["failure_code"], "cleanup_failure")
+        self.assertEqual(result.details["primary_failure"]["code"], "execution_failure")
+        self.assertIn("arm command rejected", result.details["primary_failure"]["message"])
+        self.assertEqual(result.details["cleanup_errors"], ["cleanup test failure"])
+        self.assertTrue(result.details["final_hold"])
+        self.assertEqual(len(self.backend.robot.actions), 2)
+        self.assertEqual(result.details["commanded_updates"], 1)
 
     async def test_closed_strategy_rejects_without_actions(self):
         self.strategy.close()
