@@ -13,7 +13,7 @@ from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.spatial_mapping.reconstruction import InferredGeometry
 from tests.unit import test_frozen_rgbd_world as frozen_tests
 from tests.unit.test_global_frozen_rgbd_v5 import support
-from tests.unit.test_global_motion_strategy import Backend,Planner,SolverScope
+from tests.unit.test_global_motion_strategy import Backend,Planner
 from tests.unit.test_rgbd_reconstruction import model
 
 
@@ -34,7 +34,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',obstacle_source='frozen_rgbd',
             rgbd_representation='reconstructed',mapping_source_provider=lambda:self.current,
             rgbd_world_capture=capture,planner_factory=factory,action_factory=lambda **k:NS(**k),
-            clock=lambda:self.fixture.clock[0],solver_scope_factory=lambda backend:SolverScope())
+            clock=lambda:self.fixture.clock[0])
         self.addCleanup(self.strategy.close)
         self.target=Pose([.1,0,0],[1.,0,0,0])
         self.backend.on_update=self.update

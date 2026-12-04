@@ -55,10 +55,17 @@ other observed occupied detail and reports that limitation.
 
 The selected planner obtains its own ordinary IK. Joint limits, self-collision,
 fixed-base guard, route/spline checks, trajectory limits, tracking bounds,
-settling, cancellation and solver restoration remain active. Planning uses one
+settling and cancellation remain active. Planning uses one
 fixed-time snapshot, with zero active-world refreshes. It is not dynamic obstacle
 avoidance. Intended-contact and carrying restrictions remain; direct is the
 ordinary Pick/Place baseline. Home is not intrinsically a collision-safe target.
+
+Before the physics reset and Home capture, the Franka factory requests at least
+255 TGS position iterations in the USD session layer. The request persists
+through motion, holding and runtime shutdown. PGS keeps its articulation settings.
+Global motion still requires terminal joint speeds at or below 0.01 rad/s for
+0.25 continuous simulation seconds within the three-second settling budget.
+[Native solver comparison](physx-solver-accuracy.md)
 
 Reconstructed RGB-D uses bounded cooperative admission and the original strict
 <1 s source freshness. Original acquisition timestamps are never refreshed to

@@ -161,9 +161,16 @@ Moving Home showed the largest difference after scope release. Excess joint trav
 
 ## Reproduction and cleanup implications
 
-Use the repository launcher with the installed Isaac path (`ISAAC_SIM=/isaac-sim` on Brev). The raw JSONL stores run order, workload, native counts, measured state, outcomes, trajectory hashes and source evidence. The CSV contains the paired statistics rounded to nine decimal places. This Bash loop replays the recorded interleaving in a fresh output directory. A successful harness exit means the measurement completed. Each request's `ok` field records its skill result. [Harness](../tests/isaac/solver_accuracy.py) · [Motion workloads](../tests/isaac/solver_accuracy_motion.py) · [Raw measurements](assets/physx-solver-accuracy/measurements.jsonl) · [Paired metrics](assets/physx-solver-accuracy/paired.csv)
+Replay the historical comparison at `3803a7a9a8c67f38734b6c2bbf342c7ba29549dc`. That revision contains the scoped baseline and both experiment scripts. From the repository root, create a detached worktree and make the existing Isaac installation and repository dependencies available there. On Brev the dependency directory is `/workspace/robot-skill-stack/.deps` and the launcher uses `ISAAC_SIM=/isaac-sim`. [Historical harness](https://github.com/BuilderCrafter/robot-skill-stack/blob/3803a7a9a8c67f38734b6c2bbf342c7ba29549dc/tests/isaac/solver_accuracy.py) · [Historical motion workloads](https://github.com/BuilderCrafter/robot-skill-stack/blob/3803a7a9a8c67f38734b6c2bbf342c7ba29549dc/tests/isaac/solver_accuracy_motion.py)
+
+The raw JSONL stores run order, workload, native counts, measured state, outcomes, trajectory hashes and source evidence. The CSV contains the paired statistics rounded to nine decimal places. The loop replays the recorded interleaving in a fresh output directory. A successful harness exit means the measurement completed. Each request's `ok` field records its skill result. [Raw measurements](assets/physx-solver-accuracy/measurements.jsonl) · [Paired metrics](assets/physx-solver-accuracy/paired.csv)
 
 ```bash
+git worktree add --detach ../robot-skill-stack-solver-ab 3803a7a9a8c67f38734b6c2bbf342c7ba29549dc
+cd ../robot-skill-stack-solver-ab
+# Brev paths. Use the existing installation and dependency directory on another host.
+ln -s /workspace/robot-skill-stack/.deps .deps
+export ISAAC_SIM=/isaac-sim
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 while read -r workload setting run; do
     extra=()
@@ -177,4 +184,4 @@ for line in sys.stdin:
     < docs/assets/physx-solver-accuracy/measurements.jsonl)
 ```
 
-A later adoption could replace the 140-line solver lease module and roughly 25–35 lines of executor acquisition, restoration and retry logic with Franka initialization and a startup check of solver type, scene ceiling and actor request. Most of the 11 tests in the 277-line lease test module and about three executor cases specific to lease activation or cleanup could retire. Other lifecycle tests still exercise grasp changes, cancellation and ownership. Their lease assertions could be removed while retaining the final hold, measured settling, measured-state and physical acceptance checks. [Solver lease](../robot_skill_stack/integrations/isaac/manipulation/motion/global_solver.py) · [Executor](../robot_skill_stack/integrations/isaac/manipulation/motion/global_rrt.py) · [Lease tests](../tests/unit/test_global_solver_scope_v4_1.py)
+At the time of the study, adoption could replace the 140-line solver lease module and roughly 25–35 lines of executor acquisition, restoration and retry logic with Franka initialization and a startup check of solver type, scene ceiling and actor request. Most of the 11 tests in the 277-line lease test module and about three executor cases specific to lease activation or cleanup could retire. Other lifecycle tests still exercise grasp changes, cancellation and ownership. Their lease assertions could be removed while retaining the final hold, measured settling, measured-state and physical acceptance checks. [Historical solver lease](https://github.com/BuilderCrafter/robot-skill-stack/blob/3803a7a9a8c67f38734b6c2bbf342c7ba29549dc/robot_skill_stack/integrations/isaac/manipulation/motion/global_solver.py) · [Historical executor](https://github.com/BuilderCrafter/robot-skill-stack/blob/3803a7a9a8c67f38734b6c2bbf342c7ba29549dc/robot_skill_stack/integrations/isaac/manipulation/motion/global_rrt.py) · [Historical lease tests](https://github.com/BuilderCrafter/robot-skill-stack/blob/3803a7a9a8c67f38734b6c2bbf342c7ba29549dc/tests/unit/test_global_solver_scope_v4_1.py)

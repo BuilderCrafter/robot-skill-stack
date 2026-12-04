@@ -18,7 +18,7 @@ acceptance path uses the existing Isaac scientific environment. Production adds
 no dependency. Tests requiring native SDK construction belong to native groups.
 
 Coverage includes direct/backend delegation, skills and held state, BT/runtime
-ownership, global Lula/joint routes/static world/enhanced model/solver scope,
+ownership, Franka solver initialization, global Lula/joint routes/static world/enhanced model,
 frozen RGB-D assembly and admission, source timestamps and FREE evidence,
 reconstruction, self-filtering, occupancy/obstacle extraction, process-worker
 immutability/isolation, observation lifecycle and GUI/bootstrap behavior.

@@ -1,7 +1,7 @@
 """Execute production bootstrap with recording SDK boundaries; no simulator emulation."""
 import time
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import importlib.util
 from pathlib import Path
@@ -27,7 +27,11 @@ def bootstrap_fixture():
     app=ModuleType('omni.kit.app'); app.get_app=lambda: NS(next_update_async=next_update)
     kit,omni,usd=ModuleType('omni.kit'),ModuleType('omni'),ModuleType('omni.usd')
     kit.app,omni.kit,omni.usd=app,kit,usd
-    usd.get_context=lambda: NS(get_stage=lambda: NS(GetPrimAtPath=lambda p:NS(IsValid=lambda:True)))
+    env.stage, env.schema = Mock(), Mock()
+    env.stage.GetPrimAtPath.return_value.IsValid.return_value = True
+    env.usd = NS(EditContext=Mock(return_value=nullcontext()))
+    env.physics = NS(prim_path='/PhysicsScene', get_solver_type=Mock(return_value='PGS'))
+    usd.get_context=lambda: NS(get_stage=lambda: env.stage)
     class World(StopPlayWorld):
         def __init__(self, **kw):
             super().__init__(); env.world=self; self.context=None; self.playing=False
@@ -37,7 +41,7 @@ def bootstrap_fixture():
         def get_physics_context(self): return self.context
         def is_playing(self): return self.playing
         async def initialize_simulation_context_async(self):
-            env.init_calls+=1; await next_update(); self.context=object()
+            env.init_calls+=1; await next_update(); self.context=env.physics
         async def reset_async(self):
             self.stop(); await next_update(); self.play(); self.playing=True
         async def play_async(self):
@@ -50,6 +54,7 @@ def bootstrap_fixture():
     def module(name, **kw):
         m=ModuleType(name); m.__dict__.update(kw); return m
     modules={'omni':omni,'omni.kit':kit,'omni.kit.app':app,'omni.usd':usd,
+             'pxr':module('pxr', Usd=env.usd, PhysxSchema=env.schema),
              'isaacsim':module('isaacsim'),'isaacsim.core':module('isaacsim.core'),
              'isaacsim.core.api':module('isaacsim.core.api',World=World),
              'isaacsim.core.prims':module('isaacsim.core.prims',SingleXFormPrim=Mock()),
@@ -98,8 +103,10 @@ class BootstrapTests(unittest.TestCase):
             cfg=m.load_scene_config('x.toml')
             factory=sys.modules['robot_skill_stack.integrations.isaac.manipulation.factory']
             robot=object()
-            world=NS(scene=NS(get_object=Mock(return_value=None),add=Mock(return_value=robot)))
+            world=NS(scene=NS(get_object=Mock(return_value=None),add=Mock(return_value=robot)),
+                     get_physics_context=lambda:e.physics)
             self.assertIs(m.create_robot(world,cfg.robot),robot)
+            e.stage.GetPrimAtPath.assert_not_called()  # PGS retains the asset settings.
             factory.Franka.assert_called_once_with(prim_path='/Franka',name='franka')
             backend,gripper=m.create_backend(world,robot,cfg.robot)
             options = dict(e.backend_calls[-1])
@@ -117,13 +124,67 @@ class BootstrapTests(unittest.TestCase):
         async def fn(m,e):
             cfg=m.load_scene_config('x.toml')
             robot=NS(prim_path='/Franka')
-            world=NS(scene=NS(get_object=Mock(return_value=robot),add=Mock()))
+            world=NS(scene=NS(get_object=Mock(return_value=robot),add=Mock()),get_physics_context=lambda:e.physics)
             self.assertIs(m.create_robot(world,cfg.robot),robot)
             world.scene.add.assert_not_called()
             with self.assertRaisesRegex(RuntimeError,'restart Isaac'):
                 m.create_robot(world,replace(cfg.robot,prim_path='/OtherFranka'))
             world.scene.add.assert_not_called()
         self.run_case(fn)
+
+    def test_tgs_position_iterations_on_new_and_reused_franka(self):
+        with bootstrap_fixture() as (m,e):
+            cfg = replace(m.load_scene_config('x.toml').robot, prim_path='/World/Arm')
+            robot = NS(prim_path=cfg.prim_path)
+            world = m.World()
+            world.context = e.physics
+            world.scene = NS(get_object=Mock(side_effect=[None,robot,robot]), add=Mock(return_value=robot))
+            e.physics.get_solver_type.return_value = 'TGS'
+            prim, scene = Mock(), Mock()
+            e.stage.GetPrimAtPath.side_effect = {cfg.prim_path: prim, e.physics.prim_path: scene}.__getitem__
+            e.schema.PhysxSceneAPI.return_value.GetMaxPositionIterationCountAttr.return_value.Get.return_value = 300
+            position = prim.GetAttribute.return_value
+            def write(value):
+                position.Get.return_value = value
+                return True
+
+            @contextmanager
+            def edit(stage, layer):
+                self.assertIs(stage, e.stage)
+                self.assertIs(layer, stage.GetSessionLayer())
+                with patch.object(position, 'Set', side_effect=write):
+                    yield
+
+            e.usd.EditContext.side_effect = edit
+            for initial, expected in ((32, 255), (32, 255), (280, 280)):
+                position.Get.return_value = initial
+                self.assertIs(m.create_robot(world, cfg), robot)
+                self.assertEqual(position.Get(), expected)
+            self.assertEqual(prim.GetAttribute.call_args_list,
+                             [call('physxArticulation:solverPositionIterationCount')]*3)
+            e.schema.PhysxSceneAPI.assert_called_with(scene)
+            world.scene.add.assert_called_once()
+
+    def test_franka_initialization_rejects_unsupported_accuracy(self):
+        with bootstrap_fixture() as (m,e):
+            cfg = m.load_scene_config('x.toml').robot
+            world = m.World()
+            world.context = e.physics
+            position = e.stage.GetPrimAtPath.return_value.GetAttribute.return_value
+            ceiling = e.schema.PhysxSceneAPI.return_value.GetMaxPositionIterationCountAttr.return_value
+            for solver, limit, initial, written, error, message in (
+                ('unknown', 255, 32, True, ValueError, 'Unsupported Franka physics solver'),
+                ('TGS', 128, 32, True, RuntimeError, 'physics scene permits 128'),
+                ('TGS', 255, 255, False, RuntimeError, 'Could not set'),
+                ('TGS', 255, 32, True, RuntimeError, 'Could not set'),
+            ):
+                with self.subTest(solver=solver, limit=limit, initial=initial, written=written):
+                    e.physics.get_solver_type.return_value = solver
+                    ceiling.Get.return_value = limit
+                    position.Get.return_value = initial
+                    position.Set.return_value = written
+                    with self.assertRaisesRegex(error, message):
+                        m.create_robot(world, cfg)
 
     def test_unknown_robot_backend_is_rejected_by_construction(self):
         async def fn(m,e):

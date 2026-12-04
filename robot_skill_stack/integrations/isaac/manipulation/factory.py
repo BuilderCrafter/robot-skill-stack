@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import omni.usd
 from isaacsim.robot.manipulators.examples.franka import Franka
+from pxr import PhysxSchema, Usd
 
 from robot_skill_stack.integrations.isaac.config import MotionConfig, RobotConfig
 from robot_skill_stack.integrations.isaac.manipulation.franka_backend import IsaacFrankaBackend
@@ -15,8 +17,11 @@ if TYPE_CHECKING:
     from isaacsim.core.api import World
 
 
+FRANKA_SOLVER_POSITION_ITERATIONS = 255
+
+
 def create_robot(world: World, config: RobotConfig) -> Franka:
-    """Reuse the scene's Franka or add it before bootstrap initializes physics."""
+    """Create or reuse Franka and set its session accuracy before the physics reset."""
     if config.backend != 'franka':
         raise ValueError(f'Unsupported robot backend: {config.backend}')
     robot = world.scene.get_object('franka')
@@ -24,6 +29,24 @@ def create_robot(world: World, config: RobotConfig) -> Franka:
         robot = world.scene.add(Franka(prim_path=config.prim_path, name='franka'))
     elif robot.prim_path != config.prim_path:
         raise RuntimeError('Robot prim changed; restart Isaac before changing robot setups')
+
+    context = world.get_physics_context()
+    solver = context.get_solver_type()
+    if solver == 'PGS':
+        return robot
+    if solver != 'TGS':
+        raise ValueError(f'Unsupported Franka physics solver: {solver!r}')
+
+    stage = omni.usd.get_context().get_stage()
+    position = stage.GetPrimAtPath(config.prim_path).GetAttribute('physxArticulation:solverPositionIterationCount')
+    requested = max(FRANKA_SOLVER_POSITION_ITERATIONS, position.Get())
+    scene = PhysxSchema.PhysxSceneAPI(stage.GetPrimAtPath(context.prim_path))
+    maximum = scene.GetMaxPositionIterationCountAttr().Get()
+    if requested > maximum:
+        raise RuntimeError(f'Franka requires {requested} TGS position iterations, physics scene permits {maximum}')
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        if not position.Set(requested) or position.Get() != requested:
+            raise RuntimeError(f'Could not set Franka TGS position iterations to {requested}')
     return robot
 
 

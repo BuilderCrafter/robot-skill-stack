@@ -17,7 +17,7 @@ from robot_skill_stack.integrations.isaac.manipulation.motion.static_world impor
 )
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 from robot_skill_stack.common.types import Pose
-from tests.unit.test_global_motion_strategy import Backend, Planner, SolverScope
+from tests.unit.test_global_motion_strategy import Backend, Planner
 from tests.unit.test_global_static_world import Collision, Cube, Mesh, Prim, Rigid
 
 
@@ -163,7 +163,7 @@ class FrozenExecutionTests(unittest.IsolatedAsyncioTestCase):
         strategy = GlobalRrtStrategy(backend,collision_model='enhanced',obstacle_source='frozen_rgbd',mapping_source_provider=object(),
             rgbd_world_capture=capture,planner_factory=factory,
             world_capture=Mock(side_effect=AssertionError('GT traversal forbidden')),
-            action_factory=lambda **kw:NS(**kw),solver_scope_factory=lambda backend:SolverScope())
+            action_factory=lambda **kw:NS(**kw))
         return backend,planner,strategy,factories
 
     async def test_mapping_publications_failure_and_reset_after_capture_cannot_refresh_active_world(self):

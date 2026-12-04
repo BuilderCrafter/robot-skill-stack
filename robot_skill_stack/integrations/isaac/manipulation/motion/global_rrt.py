@@ -17,7 +17,6 @@ from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, s
 from .collision_model import load_enhanced_collision_model, validate_model_selection
 from .franka_joints import map_arm_joints
 from .frozen_rgbd import capture_frozen_rgbd_world
-from .global_solver import execution_solver_scope
 from .lula_global import LulaGlobalPlanner
 from .static_world import StaticWorldSnapshot, capture_static_world
 
@@ -25,7 +24,6 @@ if TYPE_CHECKING:
     from isaacsim.core.utils.types import ArticulationAction
     from robot_skill_stack.world.spatial_mapping import MappingReadView
     from ..franka_backend import IsaacFrankaBackend
-    from .global_solver import PositionIterationLease, _UnchangedSolver
 
 
 def _action(**kwargs) -> ArticulationAction:
@@ -61,7 +59,6 @@ class GlobalRrtStrategy:
         world_capture: Callable[[IsaacFrankaBackend], StaticWorldSnapshot] = _snapshot,
         rgbd_world_capture: Callable[..., tuple[StaticWorldSnapshot, MappingReadView]] = capture_frozen_rgbd_world,
         action_factory: Callable[..., ArticulationAction] = _action, clock: Callable[[], float] = time.perf_counter,
-        solver_scope_factory: Callable = execution_solver_scope,
     ) -> None:
         self._backend = backend
         self.seed, self.max_iterations = seed, max_iterations
@@ -80,8 +77,6 @@ class GlobalRrtStrategy:
         self._mapping_source_provider, self._rgbd_world_capture = mapping_source_provider, rgbd_world_capture
         self._planner_factory, self._world_capture = planner_factory, world_capture
         self._action, self._clock = action_factory, clock
-        self._solver_scope_factory = solver_scope_factory
-        self._solver_scope: PositionIterationLease | _UnchangedSolver | None = None
         self._owner, self._closed, self._epoch = threading.get_ident(), False, 0
         self._active_planner: LulaGlobalPlanner | None = None
         self._last_action: ArticulationAction | None = None
@@ -199,7 +194,7 @@ class GlobalRrtStrategy:
         self._details, self.last_plan_trace = {}, {}
         epoch = self._epoch
         planner = last_action = cancelled = None
-        solver_scope = model = None
+        model = None
         stop_at_measured_configuration = False
         result: BackendResult | None = None
         wall_start = None
@@ -212,12 +207,6 @@ class GlobalRrtStrategy:
             planning_source_captures=0, active_world_obstacle_refreshes=0)
         try:
             self._live(epoch)
-            if self._solver_scope is not None:
-                try:
-                    self._solver_scope.close()
-                except Exception as error:
-                    raise PlanningFailure("cleanup_failure", f"Previous solver cleanup remains incomplete: {error}") from error
-                self._solver_scope = None
             if (target.frame != "world" or target.orientation is None
                     or not np.isfinite(target.position).all()
                     or not np.isfinite(target.orientation).all()
@@ -293,9 +282,6 @@ class GlobalRrtStrategy:
             if not math.isfinite(duration) or duration <= 0 or duration > 120.:
                 raise PlanningFailure("trajectory_generation_failure", "Trajectory duration is invalid or exceeds the bounded execution window.")
             self._details["trajectory_duration_seconds"] = duration
-            solver_scope = self._solver_scope_factory(backend)
-            self._solver_scope = solver_scope
-            self._details["execution_solver"] = dict(solver_scope.diagnostics)
             self._state = "executing"
             wall_start = self._clock()
             last_progress_wall, previous_time, previous_index = wall_start, initial_time, initial_index
@@ -415,14 +401,6 @@ class GlobalRrtStrategy:
                     self._details["final_hold"] = True
                 except Exception as error:
                     errors.append(error)
-            if solver_scope is not None:
-                try:
-                    solver_scope.close()
-                    self._details["execution_solver"] = dict(solver_scope.diagnostics)
-                    if self._solver_scope is solver_scope:
-                        self._solver_scope = None
-                except Exception as error:
-                    errors.append(error)
             self._last_action = None
             if planner is not None:
                 try:
@@ -454,9 +432,6 @@ class GlobalRrtStrategy:
     def close(self) -> None:
         self._assert_owner()
         if self._closed:
-            if self._solver_scope is not None:
-                self._solver_scope.close()
-                self._solver_scope = None
             return
         # Invalidate first: even a failed final hold must not leave a live plan.
         self._closed, self._epoch, self._state = True, self._epoch+1, "closed"
@@ -473,12 +448,6 @@ class GlobalRrtStrategy:
         if self._active_planner is not None:
             try:
                 self._active_planner.close()
-            except Exception as error:
-                errors.append(error)
-        if self._solver_scope is not None:
-            try:
-                self._solver_scope.close()
-                self._solver_scope = None
             except Exception as error:
                 errors.append(error)
         if errors:
