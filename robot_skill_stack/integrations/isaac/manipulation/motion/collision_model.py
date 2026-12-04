@@ -178,6 +178,12 @@ def _validate_finger_pair(metadata: dict, limits: np.ndarray, urdf_digest: str) 
     if identity != (FINGER_FRAMES, tuple(limits), urdf_digest):
         raise ValueError('Finger-pair certificate does not match the model and operating range')
 
+    hashes = certificate['cooked_finger_vertices_sha256']
+    if set(hashes) != set(FINGER_FRAMES) or any(
+            not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
+            for value in hashes.values()):
+        raise ValueError('Invalid cooked-finger SHA-256 certificate metadata')
+
     projection = float(certificate['minimum_separating_projection_m'])
     tolerance = float(certificate['numerical_tolerance_m'])
     if not (np.isfinite(projection) and 0 <= tolerance <= 1e-9 and projection > tolerance):
@@ -201,8 +207,11 @@ def load_enhanced_collision_model(directory: str | Path | None = None) -> Enhanc
         digest = hashlib.sha256(descriptor_bytes).hexdigest()
         if metadata['descriptor_sha256'] != digest:
             raise ValueError('Enhanced descriptor and geometry metadata hashes disagree')
-        if (metadata['schema_version'], metadata['model'], metadata['sphere_count']) != (1, MODEL_NAME, 102):
+        if (metadata['schema_version'], metadata['model']) != (1, MODEL_NAME):
             raise ValueError('Unsupported frozen enhanced collision-model version')
+        if (metadata['sphere_count'], metadata['stock_sphere_count'],
+                metadata['added_sphere_count']) != (102, 55, 47):
+            raise ValueError('Unsupported enhanced collision-model sphere counts')
         urdf_digest = metadata['urdf_sha256']
         if not re.fullmatch(r'[0-9a-f]{64}', urdf_digest):
             raise ValueError('Enhanced-model URDF hash is invalid')

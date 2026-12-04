@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import (
-    FINGER_NAMES, MODEL_DIRECTORY, MODEL_NAME, load_enhanced_collision_model,
+    FINGER_FRAMES, FINGER_NAMES, MODEL_DIRECTORY, MODEL_NAME, load_enhanced_collision_model,
 )
 from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import (
     StaticObstacle, StaticWorldSnapshot, obstacle_from_primitive,
@@ -39,7 +39,9 @@ class CollisionModelTests(unittest.TestCase):
     def test_changed_descriptor_or_unsupported_metadata_fails_closed(self):
         for mutate in ('descriptor', 'range', 'corners', 'urdf', 'self_pair', 'self_range', 'self_projection',
                 'expanded_range', 'fixed', 'padding', 'rules', 'sphere_count', 'model',
-                'self_urdf', 'self_nonfinite_projection', 'self_tolerance', 'self_intervals', 'self_count'):
+                'self_urdf', 'self_nonfinite_projection', 'self_tolerance', 'self_intervals', 'self_count',
+                'self_hash_missing', 'self_hash_extra', 'self_hash_uppercase', 'self_hash_short',
+                'self_hash_nonhex', 'self_hash_type', 'stock_sphere_count', 'added_sphere_count'):
             with self.subTest(mutate=mutate), TemporaryDirectory() as folder:
                 directory = Path(folder)
                 descriptor = directory/(MODEL_NAME+'.yaml')
@@ -65,6 +67,13 @@ class CollisionModelTests(unittest.TestCase):
                     metadata['finger_hand_y_intervals_m']['panda_leftfinger'] = [1., 0.]
                 if mutate == 'self_count':
                     metadata['certified_self_collision_exclusions'] *= 2
+                hashes = metadata['certified_self_collision_exclusions'][0]['cooked_finger_vertices_sha256']
+                if mutate == 'self_hash_missing': del hashes[FINGER_FRAMES[0]]
+                if mutate == 'self_hash_extra': hashes['panda_link6'] = '0'*64
+                if mutate == 'self_hash_uppercase': hashes[FINGER_FRAMES[0]] = 'A'*64
+                if mutate == 'self_hash_short': hashes[FINGER_FRAMES[0]] = 'a'*63
+                if mutate == 'self_hash_nonhex': hashes[FINGER_FRAMES[0]] = 'g'*64
+                if mutate == 'self_hash_type': hashes[FINGER_FRAMES[0]] = None
                 if mutate == 'expanded_range':
                     metadata['finger_range_m'] = [.001, .04]
                     metadata['descriptor_fixed_finger_m'] = .0205
@@ -73,6 +82,8 @@ class CollisionModelTests(unittest.TestCase):
                 if mutate == 'fixed': metadata['descriptor_fixed_finger_m'] = .004
                 if mutate == 'padding': metadata['finger_sweep_padding_m'] = .02
                 if mutate == 'sphere_count': metadata['sphere_count'] = 101
+                if mutate == 'stock_sphere_count': metadata['stock_sphere_count'] = 54
+                if mutate == 'added_sphere_count': metadata['added_sphere_count'] = 46
                 if mutate == 'model': metadata['model'] = 'unsupported'
                 if mutate == 'rules':
                     descriptor.write_text(descriptor.read_text().replace('  value: 0.003', '  value: 0.025'))
