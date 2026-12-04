@@ -5,8 +5,7 @@ Isaac; the SDK is loaded only for an explicitly selected global request.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 import hashlib
@@ -14,7 +13,7 @@ from itertools import combinations
 import math
 from pathlib import Path
 import threading
-import time
+from time import perf_counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 import xml.etree.ElementTree as ET
@@ -94,20 +93,6 @@ def _load_sdk() -> SimpleNamespace:
     return SimpleNamespace(lula=lula, RRT=RRT, Kinematics=LulaKinematicsSolver,
         Generator=LulaCSpaceTrajectoryGenerator,
         load_config=interface_config_loader.load_supported_path_planner_config)
-
-
-@contextmanager
-def _time_stage(totals: dict, stage: str, attempt: dict | None = None) -> Iterator[None]:
-    """Accumulate stage time on exit, including a failed SDK call."""
-    started = time.perf_counter()
-    try:
-        yield
-    finally:
-        key = f'{stage}_seconds'
-        elapsed = time.perf_counter() - started
-        totals[key] += elapsed
-        if attempt is not None:
-            attempt[key] = elapsed
 
 
 class LulaGlobalPlanner:
@@ -282,21 +267,23 @@ class LulaGlobalPlanner:
 
     def plan(self, target: Pose, start_q: ArrayLike, snapshot: StaticWorldSnapshot,
              position_tolerance: float, orientation_tolerance: float) -> LulaPlanResult:
-        """Publish this request's evidence, including work spent on a rejected plan."""
-        diagnostics = dict(seed=self.seed, max_iterations=self.max_iterations, global_collision_model=self.collision_model,
-            state='initializing', ik_attempts=[], ik_candidates_attempted=0, rrt_waypoints=0,
-            world_update_seconds=0., ik_seconds=0., rrt_seconds=0., route_validation_seconds=0.,
-            trajectory_generation_seconds=0., trajectory_validation_seconds=0.)
+        """Publish one summary for each frozen-world planning request."""
+        outcomes = []
+        diagnostics = dict(state='initializing', seed=self.seed, max_iterations=self.max_iterations,
+            global_collision_model=self.collision_model, candidate_outcomes=outcomes,
+            ik_candidates_attempted=0, rrt_waypoints=0, rrt_seconds=0.)
         self._last_diagnostics = diagnostics
         try:
             result = self._plan(target, start_q, snapshot, position_tolerance, orientation_tolerance, diagnostics)
         except Exception as error:
             diagnostics['state'] = 'failed'
+            if len(outcomes) < diagnostics['ik_candidates_attempted']:
+                outcomes.append(error.code if isinstance(error, PlanningFailure) else 'error')
             if isinstance(error, PlanningFailure):
-                error.details.update(diagnostics)
+                diagnostics.update(error.details)
+                error.details = diagnostics
             raise
         diagnostics['state'] = 'planned'
-        self._last_diagnostics = diagnostics.copy()
         return result
 
     def _plan(self, target: Pose, start_q: ArrayLike, snapshot: StaticWorldSnapshot,
@@ -322,8 +309,7 @@ class LulaGlobalPlanner:
         self._planner.set_random_seed(self.seed)
         if not self._planner._rrt.set_param('seed', self.seed):
             raise PlanningFailure('planner_unavailable', 'Installed Lula rejected the recorded RRT seed')
-        with _time_stage(diagnostics, 'world_update'):
-            self._register(snapshot, base_position, base_rotation)
+        self._register(snapshot, base_position, base_rotation)
         diagnostics['static_obstacles'] = len(snapshot.obstacles)
         excluded_pairs = adjacent_self_collision_pairs(config['urdf_path'])
         model = self._collision_model
@@ -368,26 +354,23 @@ class LulaGlobalPlanner:
         current_position, current_rotation = solver.compute_forward_kinematics(frame, start_q)
         if (np.linalg.norm(np.asarray(current_position) - target.position) <= float(position_tolerance)
                 and orientation_error(current_rotation, target_rotation) <= float(orientation_tolerance)):
-            diagnostics.update(already_at_goal=True, rrt_waypoints=1, trajectory_validation_samples=0)
+            diagnostics.update(already_at_goal=True, rrt_waypoints=1, route_validation_samples=0,
+                               trajectory_validation_samples=0)
             return LulaPlanResult(names, start_q[None, :].copy(), None, 0., velocity, diagnostics)
 
         solutions = []
+        outcomes = diagnostics['candidate_outcomes']
         last_failure = PlanningFailure('ik_failed', 'No validated full-pose IK candidate was found')
         for index, seed in enumerate(seeds):
-            attempt = dict(index=index)
-            diagnostics['ik_attempts'].append(attempt)
             diagnostics['ik_candidates_attempted'] = index + 1
-            stage = 'ik'
+            goal_q, success = solver.compute_inverse_kinematics(frame,
+                np.asarray(target.position, float), np.asarray(target.orientation, float),
+                warm_start=np.asarray(seed), position_tolerance=min(float(position_tolerance), .001),
+                orientation_tolerance=min(float(orientation_tolerance), .005))
+            if not success:
+                outcomes.append('ik_failed')
+                continue
             try:
-                with _time_stage(diagnostics, stage, attempt):
-                    goal_q, success = solver.compute_inverse_kinematics(frame,
-                        np.asarray(target.position, float), np.asarray(target.orientation, float),
-                        warm_start=np.asarray(seed), position_tolerance=min(float(position_tolerance), .001),
-                        orientation_tolerance=min(float(orientation_tolerance), .005))
-                if not success:
-                    attempt['status'] = 'ik_failed'
-                    continue
-                stage = 'goal_validation'
                 goal_q = np.asarray(goal_q, float)
                 check_joint_limits(goal_q[None, :], lower, upper)
                 fk_position, fk_rotation = solver.compute_forward_kinematics(frame, goal_q)
@@ -397,47 +380,35 @@ class LulaGlobalPlanner:
                     raise PlanningFailure('invalid_goal', 'IK forward-kinematics full-pose validation failed',
                         dict(fk_position_error=position_error, fk_orientation_error=angle_error))
                 if any(np.max(np.abs(goal_q - existing)) < 1e-6 for existing in solutions):
-                    attempt['status'] = 'duplicate_ik'
+                    outcomes.append('duplicate_ik')
                     continue
                 solutions.append(goal_q.copy())
                 check_configuration(goal_q, 'invalid_goal')
-                stage = 'rrt'
-                with _time_stage(diagnostics, stage, attempt):
-                    self._planner.set_cspace_target(goal_q)
+                self._planner.set_cspace_target(goal_q)
+                started = perf_counter()
+                try:
                     route = self._planner.compute_path(start_q, np.empty(0, dtype=float))
+                finally:
+                    diagnostics['rrt_seconds'] += perf_counter() - started
                 if route is None:
                     raise PlanningFailure('search_exhausted', 'Bounded RRT search returned no route')
-                stage = 'route_validation'
-                with _time_stage(diagnostics, stage):
-                    route = route_array(route, expected_dof=len(names))
-                    diagnostics['rrt_waypoints'] = len(route)
-                    attempt['route_validation_samples'] = self._validate_route(
-                        route, start_q, goal_q, lower, upper, check_configuration)
+                route = route_array(route, expected_dof=len(names))
+                route_samples = self._validate_route(route, start_q, goal_q, lower, upper, check_configuration)
 
-                stage = 'trajectory_generation'
-                with _time_stage(diagnostics, stage):
-                    self._generator = self._sdk.Generator(**model_files)
-                    if tuple(self._generator.get_active_joints()) != names:
-                        raise PlanningFailure('joint_mapping_failed', 'Trajectory and RRT joint orders differ')
-                    trajectory = self._generator.compute_c_space_trajectory(route)
+                self._generator = self._sdk.Generator(**model_files)
+                if tuple(self._generator.get_active_joints()) != names:
+                    raise PlanningFailure('joint_mapping_failed', 'Trajectory and RRT joint orders differ')
+                trajectory = self._generator.compute_c_space_trajectory(route)
                 if trajectory is None:
                     raise PlanningFailure('trajectory_failed', 'Lula could not generate a joint trajectory')
-                stage = 'trajectory_validation'
-                with _time_stage(diagnostics, stage):
-                    trajectory_samples = self._validate_trajectory(trajectory, route, limits, check_configuration)
-                attempt['status'] = 'planned'
-                diagnostics.update(selected_ik_index=index, trajectory_validation_samples=trajectory_samples)
+                trajectory_samples = self._validate_trajectory(trajectory, route, limits, check_configuration)
                 duration = float(trajectory.end_time - trajectory.start_time)
-                return LulaPlanResult(names, route.copy(), trajectory, duration, velocity, diagnostics)
-            except Exception as error:
-                attempt.update(stage=stage, error=str(error))
-                if not isinstance(error, PlanningFailure):
-                    attempt['status'] = 'error'
-                    raise
-                attempt['status'] = error.code
-                if error.details:
-                    attempt['details'] = error.details.copy()
-                if stage == 'ik':  # A solver exception aborts the request before it produces a candidate.
-                    raise
+            except PlanningFailure as error:
+                outcomes.append(error.code)
                 last_failure = error
+                continue
+            outcomes.append('planned')
+            diagnostics.update(selected_ik_index=index, rrt_waypoints=len(route), route_validation_samples=route_samples,
+                               trajectory_validation_samples=trajectory_samples)
+            return LulaPlanResult(names, route.copy(), trajectory, duration, velocity, diagnostics)
         raise last_failure

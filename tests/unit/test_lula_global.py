@@ -206,7 +206,7 @@ class LulaGlobalTests(unittest.TestCase):
         ik=next(row for row in fixture.events if row[0]=='ik')
         np.testing.assert_array_equal(ik[3],[1,0,0,0])
         self.assertEqual(result.diagnostics['rrt_waypoints'], 2)
-        self.assertEqual(result.diagnostics['ik_attempts'][0]['route_validation_samples'], 21)
+        self.assertEqual(result.diagnostics['route_validation_samples'], 21)
         self.assertEqual(result.diagnostics['selected_ik_index'], 0)
         self.assertEqual(result.diagnostics['ik_candidates_attempted'],1)
         np.testing.assert_array_equal(result.velocity_limits, np.ones(7))
@@ -236,15 +236,14 @@ class LulaGlobalTests(unittest.TestCase):
         fixture=self.fixture(orientation_ok=False)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'invalid_goal')
+        self.assertAlmostEqual(caught.exception.details['fk_orientation_error'], np.pi)
         self.assertFalse(any(row[0]=='rrt_call' for row in fixture.events))
 
     def test_colliding_goal_is_rejected_before_search(self):
         fixture=self.fixture(collision=lambda q:q[0]>.15)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'invalid_goal')
-        attempts = caught.exception.details['ik_attempts']
-        self.assertEqual([row['status'] for row in attempts], ['invalid_goal'] + ['duplicate_ik'] * 3)
-        self.assertEqual(attempts[0]['stage'], 'goal_validation')
+        self.assertEqual(caught.exception.details['candidate_outcomes'], ['invalid_goal'] + ['duplicate_ik'] * 3)
         self.assertFalse(any(row[0]=='rrt_call' for row in fixture.events))
 
     def test_exhausted_search_has_no_direct_or_trajectory_fallback(self):
@@ -258,38 +257,22 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertFalse(any(row[0]=='trajectory' for row in fixture.events))
         diagnostics=planner.diagnostics
         self.assertEqual(diagnostics['state'],'failed')
-        self.assertEqual(caught.exception.details, diagnostics)
         seeds = [row[4]['warm_start'] for row in fixture.events if row[0] == 'ik']
         np.testing.assert_allclose(seeds, [start, np.zeros(7), [1., -1., 1., 0., 0., 0., 0.],
                                            [.2, -.5, .4, 0., 0., 0., 0.]])
-        self.assertEqual(diagnostics['ik_candidates_attempted'],len(diagnostics['ik_attempts']))
-        self.assertEqual(diagnostics['rrt_seconds'],sum(row.get('rrt_seconds',0.) for row in diagnostics['ik_attempts']))
+        self.assertEqual(diagnostics['ik_candidates_attempted'], 4)
         self.assertGreater(diagnostics['rrt_seconds'],0.)
-        self.assertEqual(diagnostics['trajectory_generation_seconds'],0.)
-
-    def test_failed_start_records_zero_phase_counts(self):
-        fixture=self.fixture(collision=lambda q:True)
-        planner=LulaGlobalPlanner(fixture.backend,_sdk=fixture.sdk)
-        self.addCleanup(planner.close)
-        with self.assertRaises(PlanningFailure):planner.plan(fixture.target,np.zeros(7),fixture.snapshot,.025,.1)
-        self.assertEqual(planner.diagnostics['state'],'failed')
-        for key in ('ik_candidates_attempted','rrt_seconds','trajectory_generation_seconds'):
-            self.assertEqual(planner.diagnostics[key],0)
 
     def test_midsegment_collision_is_rejected_before_trajectory_generation(self):
         fixture=self.fixture(trajectory_collision=True)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'route_invalid')
-        self.assertEqual(caught.exception.details['ik_attempts'][0]['stage'], 'route_validation')
-        self.assertGreater(caught.exception.details['route_validation_seconds'], 0.)
         self.assertFalse(any(row[0]=='trajectory' for row in fixture.events))
 
     def test_safe_rrt_waypoints_do_not_authorize_colliding_smoothed_trajectory(self):
         fixture=self.fixture(smoothed_collision=True)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'trajectory_failed')
-        self.assertEqual(caught.exception.details['ik_attempts'][0]['stage'], 'trajectory_validation')
-        self.assertEqual(caught.exception.details['ik_attempts'][0]['route_validation_samples'], 21)
         self.assertTrue(any(row[0]=='trajectory' for row in fixture.events))
 
     def test_failed_generation_is_distinct_from_rejected_trajectory(self):
@@ -298,10 +281,9 @@ class LulaGlobalTests(unittest.TestCase):
             with self.assertRaises(PlanningFailure) as caught:
                 self.plan(fixture)
         self.assertEqual(caught.exception.code, 'trajectory_failed')
-        self.assertEqual(caught.exception.details['ik_attempts'][0]['stage'], 'trajectory_generation')
-        self.assertEqual(caught.exception.details['trajectory_validation_seconds'], 0.)
+        self.assertIn('could not generate a joint trajectory', str(caught.exception))
 
-    def test_sdk_exception_preserves_partial_time_and_isolates_requests(self):
+    def test_native_search_exception_propagates_and_isolates_requests(self):
         fixture = self.fixture()
         planner, first = self.plan(fixture)
         with patch.object(fixture.sdk.RRT, 'compute_path', side_effect=RuntimeError('native search error')):
@@ -310,12 +292,10 @@ class LulaGlobalTests(unittest.TestCase):
         diagnostics = planner.diagnostics
         self.assertEqual(diagnostics['state'], 'failed')
         self.assertEqual(diagnostics['ik_candidates_attempted'], 1)
-        self.assertEqual(diagnostics['ik_attempts'][0]['stage'], 'rrt')
         self.assertGreater(diagnostics['rrt_seconds'], 0.)
-        self.assertEqual(diagnostics['trajectory_generation_seconds'], 0.)
         self.assertNotIn('selected_ik_index', diagnostics)
         self.assertEqual(first.diagnostics['state'], 'planned')
-        self.assertEqual(first.diagnostics['ik_attempts'][0]['status'], 'planned')
+        self.assertEqual(first.diagnostics['candidate_outcomes'], ['planned'])
 
     def test_ik_solver_exception_aborts_before_trying_another_seed(self):
         fixture = self.fixture()
@@ -326,8 +306,6 @@ class LulaGlobalTests(unittest.TestCase):
         solve.assert_called_once()
         self.assertIs(caught.exception, error)
         self.assertEqual(error.details['reason'], 'native IK error')
-        self.assertEqual(error.details['ik_attempts'][0]['stage'], 'ik')
-        self.assertGreater(error.details['ik_seconds'], 0.)
 
     def test_trajectory_must_preserve_validated_rrt_and_ik_endpoints(self):
         fixture=self.fixture(changed_endpoint=True)
@@ -376,8 +354,7 @@ class LulaGlobalTests(unittest.TestCase):
         with self.assertRaises(PlanningFailure) as caught:
             planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
         self.assertEqual(caught.exception.code, 'planner_closed')
-        self.assertEqual(caught.exception.details['ik_attempts'], [])
-        self.assertNotIn('selected_ik_index', caught.exception.details)
+        self.assertEqual(caught.exception.details['ik_candidates_attempted'], 0)
 
     def test_geometry_orientation_uses_sign_invariant_quaternions(self):
         np.testing.assert_allclose(quat_matrix([0,0,0,1]),quat_matrix([0,0,0,-1]))
