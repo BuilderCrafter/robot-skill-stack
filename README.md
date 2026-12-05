@@ -9,8 +9,8 @@ place, and use measured obstacles to plan free-space motion.
 | Subsystem | Role |
 |---|---|
 | Semantic perception | Ground truth, single-camera V1 RGB-D, or calibrated multiview perception publishes object observations. The persistent WorldModel tracks IDs, poses, geometry, visibility and held state for the skills and GUI. |
-| Spatial mapping | An independently selected ground-truth or RGB-D source builds an occupancy grid. RGB-D robot self-filtering removes returns from the arm using link poses matched to each exposure. Occupied cells yield obstacle boxes for global planning. Experimental RGB-D reconstruction can also infer boxes when the observed surfaces support their bounds. |
-| Manipulation | The GUI and behavior trees call the same asynchronous MoveToPose, Home, Pick and Place skills. The Franka backend uses direct RMPflow by default, including for Pick and Place. Optional global Lula RRT uses a frozen set of mapped obstacles for empty-gripper, free-space moves in a static scene. |
+| Spatial mapping | Every runtime builds an occupancy grid from an independently selected ground-truth or RGB-D source. RGB-D robot self-filtering removes returns from the arm using link poses matched to each exposure. Occupied cells yield obstacle boxes for global planning. Experimental RGB-D reconstruction can also infer boxes when the observed surfaces support their bounds. |
+| Manipulation | The GUI and behavior trees call the same asynchronous MoveToPose, Home, Pick and Place skills. Place checks the destination volume against one fresh occupancy map. It rejects known occupied cells and permits unknown space inside the map. The Franka backend uses direct RMPflow by default, including for Pick and Place. Optional global Lula RRT uses a frozen set of mapped obstacles for empty-gripper, free-space moves in a static scene. |
 
 ## Run on the university workstation
 
@@ -36,10 +36,12 @@ ready runtime to a different profile.
 
 ## Validation
 
-Architecture and syntax checks passed, all **316 SDK-free tests passed**, and **six of seven native
-acceptance scenarios passed**. Live multiview perception failed continuous visibility on the
-validation VM. Processing throughput allowed observations to go stale between publications. Final
-university workstation validation and GUI polish remain outstanding. [Measured results and limitations](docs/validation.md)
+Architecture, syntax and all **320 SDK-free tests passed** for occupancy-based placement. Native
+mapping and all three global motions passed. V1 completed one measured pick, blocked-target
+refusal and placement, then lost semantic freshness during the second Pick. Both placements passed
+with ground-truth object identities and the same RGB-D mapping. The earlier integrated suite also
+found a live multiview freshness limit. Final university workstation validation and GUI polish
+remain outstanding. [Measured results and limitations](docs/validation.md)
 
 Run the SDK-free checks with host Python 3.11 or 3.12 and the pinned dependencies. Include SciPy for
 the independent physical-reference tests. On the workstation, the same `--unit-only` command works

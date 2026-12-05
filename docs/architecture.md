@@ -1,13 +1,14 @@
 # Architecture
 
 The Franka stack has three data paths. A command uses the selected backend, semantic observations
-describe objects a skill can act on, and spatial mapping supplies the obstacles for a global
-move.
+describe objects a skill can act on, and every initialized runtime maintains a separate occupancy
+map for placement and global motion.
 
 ```text
 GUI / behavior tree → RobotRuntime → skill → Franka backend → direct RMPflow or Lula RRT
 Camera / USD source → observation batch → WorldModelUpdater → WorldModel → skills and GUI
-Camera / USD geometry → MappingService → MappingReadView → obstacle boxes → Lula RRT
+Camera / USD geometry → MappingService → MappingReadView → occupancy queries for Place
+                                                       → obstacle boxes for Lula RRT
 ```
 
 ## Where to start
@@ -18,7 +19,7 @@ Camera / USD geometry → MappingService → MappingReadView → obstacle boxes 
 | Execute a command | [RobotRuntime](../robot_skill_stack/runtime/runtime.py), `execute_async` | Resolves a registered skill and admits one operation at a time. GUI controls and [behavior trees](../robot_skill_stack/orchestration/behavior_trees) call the same skills. |
 | Build a detector | [Perception factory](../robot_skill_stack/world/perception/factory.py), `build_perception_provider` | Builds V1 from one camera, or multiview from a rig. Isaac supplies the camera adapters and constructs the separate ground-truth provider. |
 | Maintain semantic state | [World model package](../robot_skill_stack/world/model) | The updater applies fresh observations. The model stores identities, geometry, visibility, attachment and placement hints. |
-| Publish occupancy | [Spatial mapping package](../robot_skill_stack/world/spatial_mapping), `MappingService` | Accepts numerical mapping inputs and publishes fixed-time occupancy views, with obstacle products when global planning is selected. |
+| Publish occupancy | [Spatial mapping package](../robot_skill_stack/world/spatial_mapping), `MappingService` | Publishes fixed-time occupancy views for Place. Only global motion requests obstacle products. |
 | Own simulator resources | [ObservationRuntime](../robot_skill_stack/integrations/isaac/observation_runtime.py) | Coordinates Kit updates, physics callbacks, camera sharing, worker publication and timeline changes. |
 
 The SDK-free modules under `world`, `manipulation`, `runtime` and `orchestration` contain the

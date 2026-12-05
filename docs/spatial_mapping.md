@@ -1,7 +1,8 @@
 # Spatial mapping
 
 Spatial mapping estimates which parts of a bounded world-space grid are occupied, free or unknown.
-It runs independently of semantic perception. The global planner gets all environmental obstacle
+Every runtime starts the service independently of semantic perception. Place queries occupancy
+directly. The global planner gets all environmental obstacle
 boxes from this service. Lula also registers the fixed physical floor at world Z = 0.
 [MappingService and read views](../robot_skill_stack/world/spatial_mapping/runtime.py)
 
@@ -12,16 +13,20 @@ boxes from this service. Lula also registers the fixed physical floor at world Z
 | Ground truth | Isaac traverses active USD geometry, excluding the robot, configured subtrees and noncolliding guides. Cubes, spheres and cylinders retain their affine shape. Other Gprims use conservative world-axis bounds. The worker rasterizes these into a replacement grid. | Cells outside the rasterized geometry in the configured grid are free for that publication. |
 | RGB-D | The worker samples calibrated depth rays across the configured cameras. Traversed cells receive miss evidence and valid surface endpoints receive hit evidence. Votes are deduplicated per update, with hits taking priority in a shared cell. | Only observed ray paths provide free evidence. Occlusion, sparse sampling and the shared ray budget leave much of the grid unknown. |
 
-In **GT global planning** the acquisition skips exactly `/World/GroundPlane/CollisionMesh` and
-`/World/GroundPlane/CollisionPlane` before rasterization. These two support-only prims duplicate the
-planner floor. Other low geometry and mapping-only workloads retain their ordinary treatment.
+GT acquisition skips exactly `/World/GroundPlane/CollisionMesh` and
+`/World/GroundPlane/CollisionPlane` before rasterization along with the configured exclusions.
+Place and Lula account for this horizontal floor separately. Other low geometry remains in the map.
 [GT acquisition](../robot_skill_stack/integrations/isaac/spatial_mapping/ground_truth.py)
 
 RGB-D accumulates clamped log odds. A query returns `OCCUPIED`, `FREE` or `UNKNOWN` inside the grid,
 and `OUT_OF_BOUNDS` outside it. Unobserved cells, inconclusive evidence and expired cells are
 unknown. Each cell has its own last-observed time. The nominal evidence lifetime is 5 s, whereas a
-global RGB-D publication must itself be under 1 s old in the supplied profile. Reading a snapshot
-renews neither clock. [Occupancy](../robot_skill_stack/world/spatial_mapping/occupancy.py) ·
+placement or global RGB-D publication must also satisfy the original frame-age limit (1 s in the
+supplied profiles). Place requires healthy occupancy from the current generation. Both its source
+and its original observation must be fresh. Direct MoveToPose, Home and Pick do not require a
+fresh map. Place and global planning refuse an unavailable map.
+Locally expired voxels in a healthy map remain UNKNOWN. Reading a snapshot renews neither clock.
+[Occupancy](../robot_skill_stack/world/spatial_mapping/occupancy.py) ·
 [RGB-D ray integration](../robot_skill_stack/world/spatial_mapping/rgbd.py)
 
 ## Robot self-filtering
