@@ -24,7 +24,8 @@ class ProjectRunnerTests(unittest.TestCase):
 
     def test_native_success_requires_exit_zero_and_pass_result(self):
         for code, status, expected in ((0, "PASS", 0), (139, "PASS", 1),
-                                       (0, "FAIL", 1), (0, None, 1)):
+                                       (0, "FAIL", 1), (0, "unmeasured", 1),
+                                       (0, "invalid_json", 1), (0, None, 1)):
             with self.subTest(code=code, status=status):
                 outcomes = iter([(code, status)])
 
@@ -32,8 +33,12 @@ class ProjectRunnerTests(unittest.TestCase):
                     result = Path(command[command.index("--result") + 1])
                     # Later successful scenarios must not hide a failure in the first.
                     exit_code, outcome = next(outcomes, (0, "PASS"))
-                    if outcome is not None:
-                        result.write_text(json.dumps({"status": outcome}))
+                    if outcome == "unmeasured":
+                        result.write_text('{"status": "PASS", "metrics": {}}')
+                    elif outcome == "invalid_json":
+                        result.write_text('{')
+                    elif outcome is not None:
+                        result.write_text(json.dumps({"status": outcome, "metrics": {"samples": 3}}))
                     return subprocess.CompletedProcess(command, exit_code)
 
                 with patch.object(runner.subprocess, "run", side_effect=child), redirect_stdout(StringIO()):

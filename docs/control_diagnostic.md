@@ -73,8 +73,8 @@ feedback remain in use, without velocity clipping or new trajectory restrictions
 
 ## Loaded benchmark journal
 
-Use the existing launcher from the repository root; it preserves `.deps`
-precedence and pre-SimulationApp NumPy verification:
+The loaded and empty-gripper commands below use the historical checkout at
+`6f696d0` and its original launcher.
 
 ```bash
 mkdir -p outputs/control-check
@@ -125,6 +125,5 @@ with computation/application at step N and updated feedback at N+1. Check
 cadence, retained targets, raw versus controller feedback, object/TCP motion
 and command failures before changing gains, constraints or accuracy limits.
 
-Run both Isaac groups and the GUI checklist in [validation](validation.md)
-after behaviour changes. Older failed runs and abandoned diagnostic procedures
+The [validation guide](validation.md) describes the current native checks. Older failed runs and abandoned diagnostic procedures
 are recoverable from [Git history](history.md#simplification-records).

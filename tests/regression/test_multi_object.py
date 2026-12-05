@@ -1,262 +1,87 @@
-# Match the GUI launch contract before Isaac/Kit loads native extensions.
+"""Carry and place two perceived cubes, recovering from an occupied target."""
+from contextlib import ExitStack
+from unittest.mock import patch
+
 import numpy as np
 
-if np.__version__ != '1.26.4':
-    raise RuntimeError(f'Expected NumPy 1.26.4, got {np.__version__} from {np.__file__}')
-print(f'Test NumPy: {np.__version__} from {np.__file__}', flush=True)
-
-from isaacsim import SimulationApp
-
-simulation_app = SimulationApp({"headless": False})
-
-import argparse
-import sys
-import traceback
-from pathlib import Path
-
-import omni.usd
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
-
-from robot_skill_stack.common.types import Pose
-from tests.support.isaac_async import run_kit_coroutine
-from tests.support.results import write_result
-from tests.support.isaac_helpers import (
-    playground_cube,
-    build_perception_runtime,
-    nearest_object,
-    object_snapshot,
-    open_playground,
-    settle,
-)
-
-SECOND_PATH = "/World/Objects/PhaseASecondCube"
-SECOND_START = np.array([0.40, -0.14, 0.025])
-FIRST_TARGET = np.array([0.48, 0.22, 0.025])
-SECOND_TARGET = np.array([0.38, 0.10, 0.025])
+from tests.support.isaac_helpers import ROOT, run_scene, until
 
 
-def spawn_rigid_cube():
-    stage = omni.usd.get_context().get_stage()
-    cube = UsdGeom.Cube.Define(stage, SECOND_PATH)
-    cube.CreateSizeAttr(0.05)
-    prim = cube.GetPrim()
+async def evaluate(stage, metrics):
+    from isaacsim.core.prims import SingleXFormPrim
+    from pxr import Gf, UsdGeom, UsdPhysics
+    from robot_skill_stack.common.types import GripperState, Pose
+    from robot_skill_stack.integrations.isaac.bootstrap import build_runtime
+    from robot_skill_stack.runtime.skill import FailureCode
 
-    xform = UsdGeom.Xformable(prim)
-    xform.AddTranslateOp().Set(
-        Gf.Vec3d(*SECOND_START.tolist())
-    )
+    second_path = '/World/Objects/PhaseASecondCube'
+    cube = UsdGeom.Cube.Define(stage, second_path)
+    cube.CreateSizeAttr(.05)
+    UsdGeom.Xformable(cube).AddTranslateOp().Set(Gf.Vec3d(.40, -.14, .025))
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
+    UsdPhysics.MassAPI.Apply(cube.GetPrim()).CreateMassAttr(.05)
 
-    UsdPhysics.CollisionAPI.Apply(prim)
-    UsdPhysics.RigidBodyAPI.Apply(prim)
-    mass = UsdPhysics.MassAPI.Apply(prim)
-    mass.CreateMassAttr(0.05)
-    return prim
-
-
-def prim_position(prim):
-    transform = UsdGeom.Xformable(
-        prim
-    ).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-    return np.asarray(
-        transform.ExtractTranslation(),
-        dtype=float,
-    )
-
-
-def main(result_path=None, artifacts_dir=None):
-    metrics = {}
-    out = Path(
-        artifacts_dir
-        or Path("outputs") / "phase_a_multi_tmp"
-    )
-    out.mkdir(parents=True, exist_ok=True)
-
-    print("[1] Opening playground...")
-    open_playground(simulation_app)
-
-    print("[2] Spawning second physical cube...")
-    second_prim = spawn_rigid_cube()
-
-    print("[3] Building runtime and discovering both cubes...")
-    bundle = build_perception_runtime(simulation_app, out)
-    cube = playground_cube()
-    settle(bundle.world, 240)
-
-    first_true = np.asarray(
-        cube.get_world_pose()[0],
-        dtype=float,
-    )
-    second_true = prim_position(second_prim)
-
-    visible = bundle.world_model.visible_objects()
-    if len(visible) != 2:
-        raise RuntimeError(
-            "Expected exactly two visible objects, got "
-            f"{[(o.object_id, o.pose.position.tolist()) for o in visible]}"
-        )
-
-    first_obj = nearest_object(visible, first_true)
-    second_obj = nearest_object(visible, second_true)
-
-    if first_obj.object_id == second_obj.object_id:
-        raise AssertionError("Both physical cubes mapped to one track")
-
-    first_id = first_obj.object_id
-    second_id = second_obj.object_id
-    metrics.update(
-        first_id=first_id,
-        second_id=second_id,
-        first_initial=object_snapshot(first_obj),
-        second_initial=object_snapshot(second_obj),
-    )
-
-    print("First cube ID:", first_id)
-    print("Second cube ID:", second_id)
-
-    print("[4] Manipulate first cube...")
-    pick1 = run_kit_coroutine(bundle.runtime.execute_async(
-        "pick",
-        object_id=first_id,
-    ), simulation_app)
-    if not pick1.ok:
-        raise RuntimeError(
-            f"First Pick failed: {pick1.message}"
-        )
-    place1 = run_kit_coroutine(bundle.runtime.execute_async(
-        "place",
-        target=Pose(FIRST_TARGET),
-        mode="stable",
-    ), simulation_app)
-    if not place1.ok:
-        raise RuntimeError(
-            f"First Place failed: {place1.message}"
-        )
-    run_kit_coroutine(bundle.runtime.execute_async("home"), simulation_app)
-    settle(bundle.world, 60)
-
-    first_true_after = np.asarray(
-        cube.get_world_pose()[0],
-        dtype=float,
-    )
-    first_error = float(
-        np.linalg.norm(first_true_after - FIRST_TARGET)
-    )
-
-    if not bundle.world_model.require(second_id).visible:
-        raise AssertionError(
-            "Second cube was lost while manipulating first cube"
-        )
-
-    print("[5] Manipulate second cube...")
-    pick2 = run_kit_coroutine(bundle.runtime.execute_async(
-        "pick",
-        object_id=second_id,
-    ), simulation_app)
-    if not pick2.ok:
-        raise RuntimeError(
-            f"Second Pick failed: {pick2.message}"
-        )
-    place2 = run_kit_coroutine(bundle.runtime.execute_async(
-        "place",
-        target=Pose(SECOND_TARGET),
-        mode="stable",
-    ), simulation_app)
-    if not place2.ok:
-        raise RuntimeError(
-            f"Second Place failed: {place2.message}"
-        )
-    run_kit_coroutine(bundle.runtime.execute_async("home"), simulation_app)
-    settle(bundle.world, 60)
-
-    second_true_after = prim_position(second_prim)
-    second_error = float(
-        np.linalg.norm(second_true_after - SECOND_TARGET)
-    )
-
-    first_final = bundle.world_model.require(first_id)
-    second_final = bundle.world_model.require(second_id)
-    visible_final = bundle.world_model.visible_objects()
-
-    metrics.update(
-        pick1={
-            "ok": bool(pick1.ok),
-            "message": pick1.message,
-            "details": pick1.details,
-        },
-        place1={
-            "ok": bool(place1.ok),
-            "message": place1.message,
-            "details": place1.details,
-        },
-        pick2={
-            "ok": bool(pick2.ok),
-            "message": pick2.message,
-            "details": pick2.details,
-        },
-        place2={
-            "ok": bool(place2.ok),
-            "message": place2.message,
-            "details": place2.details,
-        },
-        first_true_target_error_mm=first_error * 1000,
-        second_true_target_error_mm=second_error * 1000,
-        first_final=object_snapshot(first_final),
-        second_final=object_snapshot(second_final),
-        visible_final_ids=[
-            obj.object_id for obj in visible_final
-        ],
-    )
-
-    if not first_final.visible or not second_final.visible:
-        raise AssertionError(
-            "Both persistent IDs must be visible at the end"
-        )
-    if len(visible_final) != 2:
-        raise AssertionError(
-            f"Expected two final visible tracks, got {len(visible_final)}"
-        )
-    if {
-        obj.object_id for obj in visible_final
-    } != {first_id, second_id}:
-        raise AssertionError(
-            "Final visible IDs changed or duplicates appeared"
-        )
-    if first_error >= 0.025 or second_error >= 0.025:
-        raise AssertionError(
-            "One of the physical placement errors exceeded 25 mm"
-        )
-
-    print("\n=== PHASE A MULTI-OBJECT ===")
-    print("First ID:", first_id, "preserved")
-    print("Second ID:", second_id, "preserved")
-    print(
-        "First target error:",
-        f"{first_error * 1000:.2f} mm",
-    )
-    print(
-        "Second target error:",
-        f"{second_error * 1000:.2f} mm",
-    )
-    print("Visible final IDs:", metrics["visible_final_ids"])
-    print("PASS")
-    print("============================")
-    write_result(result_path, status="PASS", metrics=metrics)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--result")
-    parser.add_argument("--artifacts-dir")
-    args = parser.parse_args()
+    bundle = await build_runtime(ROOT / 'config/scenes/playground.toml')
     try:
-        main(args.result, args.artifacts_dir)
-    except Exception as exc:
-        traceback.print_exc()
-        write_result(
-            args.result,
-            status="FAIL",
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        sys.exit(1)
+        model, updater, backend = bundle.world_model, bundle.world_updater, bundle.backend
+        bodies = [SingleXFormPrim(path, reset_xform_properties=False)
+                  for path in ('/World/Objects/Cube', second_path)]
+        await until(lambda: updater.health.status == 'fresh' and len(model.visible_objects()) == 2,
+                    'Two distinct cubes were not discovered')
+        # Match once before motion. Keep the same physical body and track ID for all later checks.
+        ids = [min(model.visible_objects(), key=lambda o: np.linalg.norm(
+            o.pose.position - body.get_world_pose()[0])).object_id for body in bodies]
+        assert len(set(ids)) == 2
+        metrics['objects'] = []
+        execute = bundle.runtime.execute_async
+        for index, (body, object_id, target) in enumerate(zip(
+                bodies, ids, ([.48, .22, .025], [.38, .10, .025]))):
+            initial = body.get_world_pose()[0].copy()
+            row = dict(id=object_id)
+            metrics['objects'].append(row)
+            pick = await execute('pick', object_id=object_id)
+            row['pick'] = pick.message
+            lifted = body.get_world_pose()[0].copy()
+            row['lift_mm'] = 1000*float(lifted[2] - initial[2])
+            assert pick.ok and row['lift_mm'] > 60 and model.held_object_id == object_id, row
+            assert not model.held_object_uncertain and backend.gripper_feedback().state == GripperState.HELD
+            home = await execute('home')
+            carried = body.get_world_pose()[0]
+            row['carried_distance_mm'] = 1000*float(np.linalg.norm(carried - lifted))
+            assert home.ok and model.held_object_id == object_id, home.message
+            assert carried[2] > initial[2] + .06 and row['carried_distance_mm'] > 10, row
+
+            if index == 0:
+                await until(lambda: updater.health.status == 'fresh' and model.require(ids[1]).visible,
+                            'Second cube unavailable for occupied placement')
+                with ExitStack() as stack:
+                    commands = [stack.enter_context(patch.object(backend, name, wraps=getattr(backend, name)))
+                                for name in ('move_to_pose_async', 'open_gripper_async',
+                                             'close_gripper_async', 'home_async')]
+                    occupied = await execute('place', target=model.require(ids[1]).pose, mode='stable')
+                metrics['occupied_target'] = dict(code=getattr(occupied.failure_code, 'value', None),
+                                                 backend_commands=sum(c.call_count for c in commands))
+                assert occupied.failure_code == FailureCode.TARGET_OCCUPIED and not occupied.ok, occupied.message
+                assert not any(c.called for c in commands) and model.held_object_id == object_id
+                assert not model.held_object_uncertain and not bundle.runtime.busy
+
+            place = await execute('place', target=Pose(target), mode='stable')
+            row['place'] = place.message
+            assert place.ok and model.held_object_id is None, place.message
+            assert backend.gripper_feedback().state == GripperState.FREE
+            home = await execute('home')
+            assert home.ok and not bundle.runtime.busy, home.message
+            await until(lambda: updater.health.status == 'fresh' and
+                        {o.object_id for o in model.visible_objects()} == set(ids),
+                        'Both original tracks must be visible after placement')
+            for track_id, physical in zip(ids, bodies):
+                assert np.linalg.norm(model.require(track_id).pose.position - physical.get_world_pose()[0]) < .025
+            row['placement_error_mm'] = 1000*float(np.linalg.norm(body.get_world_pose()[0] - target))
+            assert row['placement_error_mm'] < 25, row
     finally:
-        simulation_app.close()
+        bundle.close()
+
+
+if __name__ == '__main__':
+    raise SystemExit(run_scene('playground.usd', evaluate))

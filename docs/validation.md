@@ -23,67 +23,32 @@ frozen RGB-D assembly and admission, source timestamps and FREE evidence,
 reconstruction, self-filtering, occupancy/obstacle extraction, process-worker
 immutability/isolation, observation lifecycle and GUI/bootstrap behavior.
 
-For a local multiview qualification change, choose focused checks instead of
-automatically running the full suite:
+## Native acceptance
+
+Run a group through the existing launcher. Each scenario gets a fresh headless
+Isaac process. The default runs the offline checks and all seven native cases
+sequentially.
 
 ```bash
-python -m unittest tests.unit.test_multiview_provider \
-  tests.unit.test_multiview_observability tests.unit.test_multiview_segmentation
-python tests/multiview/occluded_box_replay.py \
-  --data outputs/multiview-performance-ab-20261122/input.json \
-  --result outputs/NEW-replay/world-model.json
-```
-
-The replay requires the original local native captures and manifest. It preserves
-their timestamps and exercises association in a historical clock domain; it does
-not validate live freshness. [Fixed-input experiments](multiview-performance-ab.md)
-describe dataset hashes, analytic negative controls and controlled A/B reproduction.
-
-## Bounded native checks
-
-Run one Isaac process at a time and use fresh output directories:
-
-```bash
-./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
+./run_isaac_python.sh scripts/run_all_regressions.py --group perception --artifacts-dir outputs/perception
+./run_isaac_python.sh scripts/run_all_regressions.py --group manipulation --artifacts-dir outputs/manipulation
 ./run_isaac_python.sh scripts/run_all_regressions.py --group spatial_mapping --artifacts-dir outputs/mapping
-./run_isaac_python.sh scripts/run_all_regressions.py --group isaac --artifacts-dir outputs/isaac
-./run_isaac_python.sh scripts/run_all_regressions.py --group regression --artifacts-dir outputs/manipulation
+./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
 ```
 
-| Group | Retained coverage |
+| Group | What the scenarios measure |
 |---|---|
-| `global` | GT and reconstructed RGB-D detours through the same physical fixtures, plus an open-workspace GT movement. All use the independent physical veto |
-| `spatial_mapping` | Normal asynchronous runtime, source matrix, Stop/Play, failure/recovery, reinitialization and shutdown |
-| `isaac` | Perception discovery/manipulation and explicit direct Pick/Home/Place/cancellation |
-| `regression` | Ordinary manipulation benchmark, grasp planning, reactive object-motion Pick rechecks, recovery, multi-object and placement feasibility |
-| `multiview` | Camera source contract with the retained multi-view fixture |
+| `perception` | V1 cube geometry and identity after displacement. Two-camera multiview geometry, stable tracks and continuous fresh visibility at rest and during an arm approach. |
+| `manipulation` | Two distinct perceived cubes, physical lifts, held Home, occupied-target refusal before commands, recovery, release, placement accuracy and final Home. |
+| `spatial_mapping` | Fresh GT and RGB-D occupancy with multiview semantics, shared camera exposures, measured robot returns, filter failure and recovery, Stop/Play, reinitialization and shutdown. |
+| `global` | GT and reconstructed RGB-D obstacle detours, plus open-workspace GT motion. All three use the independent physical veto. |
 
-The `test_reactive_pick.py` name refers to object-motion rechecks in ordinary
-manipulation. It does not select the retired reactive obstacle-avoidance strategy.
-Default `all` runs the retained groups sequentially; integration verification
-uses the bounded cases above, not historical experiment matrices.
-
-Individual headless acceptance commands:
-
-```bash
-./run_isaac_python.sh tests/multiview/test_final_native.py --headless \
-  --result outputs/NEW-native-final/result.json --artifacts-dir outputs/NEW-native-final
-./run_isaac_python.sh tests/isaac/test_motion_strategy.py --headless \
-  --result outputs/NEW-direct/result.json --artifacts-dir outputs/NEW-direct
-./run_isaac_python.sh tests/isaac/test_global_planning.py --source ground_truth \
-  --result outputs/NEW-gt/result.json --artifacts-dir outputs/NEW-gt
-./run_isaac_python.sh tests/isaac/test_global_planning.py --source rgbd \
-  --result outputs/NEW-rgbd/result.json --artifacts-dir outputs/NEW-rgbd
-./run_isaac_python.sh tests/isaac/test_global_planning.py --source ground_truth --open-workspace \
-  --result outputs/NEW-open/result.json --artifacts-dir outputs/NEW-open
-./run_isaac_python.sh tests/spatial_mapping/test_runtime_integration.py --headless --lifecycle-only \
-  --result outputs/NEW-lifecycle/result.json --artifacts-dir outputs/NEW-lifecycle
-```
-
-The final-scene multiview check uses native cameras, the production asynchronous
-runtime, a planner-selected pre-grasp approach and bounded lifecycle controls.
-Read its [measured results](multiview-native-validation.md): geometry and lifecycle
-pass, while stale visibility intervals remain a demo blocker.
+With `--artifacts-dir`, each invocation retains its own logs, result JSON and
+summary in a new subdirectory. A native pass requires a clean child exit and a
+passing result with measurements. Multiview can recover accurate geometry on a
+publication and still fail when an object disappears between publications.
+The [original multiview measurements](multiview-native-validation.md) record
+that live limitation.
 
 Global acceptance copies only frozen fixture data and the necessary independent
 numeric/cooked-geometry reference helpers. It does not import research scripts.
@@ -133,6 +98,7 @@ runs. For the detour it rejected the straight control at the fixture post.
 Sampled clearance and contact counts describe only the observed run. RGB-D
 freshness and reconstruction limits still apply. See [integration results](integration-rgbd-global-rrt.md).
 
-Historical benchmark drivers, research-only tests and large experimental reports
-are excluded from this integration. The preserved development branch retains that
-history and its original evidence.
+The retired multiview A/B and replay scripts, control diagnostics and benchmark
+drivers are available at [the pre-cleanup revision](https://github.com/BuilderCrafter/robot-skill-stack/tree/85af2ec686fdad73e6dc3492c0c0f3781c7d0fea).
+Historical replays also need the original captures recorded in the
+[fixed-input study](multiview-performance-ab.md).

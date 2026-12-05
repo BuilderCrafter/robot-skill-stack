@@ -135,12 +135,12 @@ geometry labels are current measurements, without semantic-history voting.
 
 ```bash
 python3 scripts/run_all_regressions.py --unit-only
-python3 scripts/run_all_regressions.py --group isaac --artifacts-dir outputs/regressions
+python3 scripts/run_all_regressions.py --group perception --artifacts-dir outputs/regressions
 ```
 
 Offline tests cover primitive fits, uncertainty rejection, tracking, lazy geometry,
-and manipulation logic. The Isaac group retains the original
-cube discovery and manipulation acceptance scenarios, including multiple objects,
-gripper verification and same-ID reacquisition after placement. Physical sphere
+and manipulation logic. The perception group exercises V1 cube discovery and
+live two-camera multiview geometry and freshness. The manipulation group checks
+two cubes, gripper feedback and same-ID reacquisition after placement. Physical sphere
 and cylinder manipulation still requires the workstation smoke checks.
 See `validation.md` for group requirements and failure/result handling.

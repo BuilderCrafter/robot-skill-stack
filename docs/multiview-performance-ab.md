@@ -292,6 +292,8 @@ sustained live throughput or overturn the native stale-visibility measurements.
 
 ## Reproduction and evidence
 
+The native comparison driver is preserved at `58859c3` and the segmentation driver at `f2cfa92`. Use the source revisions and input manifests from each comparison below.
+
 Use the existing Python 3.11/NumPy 1.26.4 environment. On the VM:
 `/home/ubuntu/.local/share/uv/python/cpython-3.11.18-linux-x86_64-gnu/bin/python3.11`,
 with `PYTHONPATH=.:/home/ubuntu/projects/robot-skill-stack/.deps` in each checkout.

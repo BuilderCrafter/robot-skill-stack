@@ -68,7 +68,7 @@ def _capture_robot_meshes(stage, robot_root):
     from pxr import Usd, UsdGeom, UsdPhysics
     from robot_skill_stack.integrations.isaac.spatial_mapping.robot_filter import _rigid_part, _world_meters
     from robot_skill_stack.world.spatial_mapping.robot_filter import TriangleMesh
-    from tests.support.physical_geometry import CollisionMeshReference, convex_polygon_triangles, link_group
+    from tests.support.physical_geometry import CollisionMeshReference, convex_polygon_triangles
     units = float(UsdGeom.GetStageMetersPerUnit(stage))
     cache, meshes, records = UsdGeom.XformCache(Usd.TimeCode.Default()), [], []
     for prim in Usd.PrimRange(robot_root, Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)):
@@ -94,8 +94,7 @@ def _capture_robot_meshes(stage, robot_root):
             vertices = vertices*units
             triangles = convex_polygon_triangles(vertices, counts, indices)
             meshes.append(CollisionMeshReference(str(prim.GetPath())+f'#convex{index}',
-                str(ancestor.GetPath()), link_group(str(ancestor.GetPath())),
-                TriangleMesh(vertices, triangles), np.linalg.inv(body)@mesh_world,
+                str(ancestor.GetPath()), TriangleMesh(vertices, triangles), np.linalg.inv(body)@mesh_world,
                 'physx_cooked:actual_convex_solid'))
     body_names = {part.body_path.rsplit('/', 1)[-1] for part in meshes}
     required = {'panda_link3', 'panda_link4', 'panda_link5', 'panda_link6', 'panda_link7',

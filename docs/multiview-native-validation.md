@@ -173,7 +173,7 @@ run-specific test files. Session 2 also contains `native-depth-connectivity.json
 remain outside Git; the [fixed-input study](multiview-performance-ab.md) records
 the replay manifest and calibration/input hashes.
 
-Use an existing installation and an unused output path:
+The historical harness at `7940ec4` accepts this command with an unused output path.
 
 ```bash
 ISAAC_SIM=/actual/isaac-sim ./run_isaac_python.sh \

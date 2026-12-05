@@ -51,7 +51,7 @@ radius connectivity, fitting, observability and tracking all execute unchanged.
 Observability may obtain different edges from the same camera; it requires the
 existing measured boundary evidence rather than two distinct camera identities.
 
-The test-only [replay harness](../tests/multiview/single_camera_replay.py) selects
+The test-only [replay harness](https://github.com/BuilderCrafter/robot-skill-stack/blob/394f69bb69a8ddf1fe4e81dd6bb824764c1d348c/tests/multiview/single_camera_replay.py) selects
 original `DepthFrame` subsets and supplies already-created replay cameras to the
 public semantic builder. It does not alter the two-camera TOML or Isaac factory.
 Original stride 2, 2 mm voxels, 12,000-point cap, 24-fit budget, workspace, support
@@ -176,7 +176,7 @@ four-object demonstration must survive this gripper pose. No numerical redesign
 is required merely to run one camera. Recognition improvements are not authorized
 by this result, and no production singleton support was enabled here.
 
-Reproduce from the repository root with the existing Python 3.11 environment:
+Reproduce from the historical checkout (`394f69b`) with the existing Python 3.11 environment.
 
 ```bash
 PYTHONPATH=.:/home/ubuntu/projects/robot-skill-stack/.deps \
