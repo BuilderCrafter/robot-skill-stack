@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import numpy as np
-from numpy.typing import ArrayLike
 import omni.usd
 from isaacsim.sensors.camera import Camera
 
@@ -39,14 +38,6 @@ class IsaacRgbdCamera:
 
     def get_intrinsics(self) -> np.ndarray:
         return np.asarray(self.camera.get_intrinsics_matrix())
-
-    def get_world_pose(self) -> tuple[np.ndarray, np.ndarray]:
-        position, orientation = self.camera.get_world_pose(camera_axes="world")
-        return np.asarray(position), np.asarray(orientation)
-
-    def image_points_to_world(self, pixels: ArrayLike, depth: ArrayLike) -> np.ndarray:
-        return np.asarray(self.camera.get_world_points_from_image_coords(
-            np.asarray(pixels, dtype=np.float32), np.asarray(depth, dtype=np.float32)))
 
     def get_world_from_camera_transform(self) -> np.ndarray:
         """Invert the ROS view matrix to map camera coordinates into world coordinates."""
