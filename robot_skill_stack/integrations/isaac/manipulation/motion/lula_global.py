@@ -31,7 +31,10 @@ from .collision_model import EnhancedCollisionModel, load_enhanced_collision_mod
 if TYPE_CHECKING:
     from isaacsim.robot_motion.motion_generation.lula import RRT, LulaCSpaceTrajectoryGenerator, LulaTrajectory
     from ..franka_backend import IsaacFrankaBackend
-    from .static_world import StaticWorldSnapshot
+    from robot_skill_stack.world.spatial_mapping import ObstacleBox
+
+
+FLOOR_SIDE_M = 50.
 
 
 def _validated_quaternion(quaternion: ArrayLike) -> np.ndarray:
@@ -172,34 +175,30 @@ class LulaGlobalPlanner:
         finally:
             self._closed = True
 
-    def _register(self, snapshot: StaticWorldSnapshot, base_position: np.ndarray, base_rotation: np.ndarray) -> None:
+    def _register(self, boxes: tuple[ObstacleBox, ...], base_position: np.ndarray, base_rotation: np.ndarray) -> None:
         """Transform obstacle poses from world meters into the robot base and refresh both Lula views."""
         lula, world = self._sdk.lula, self._planner._world
-        for item in snapshot.obstacles:
-            if item.kind == 'cuboid':
-                obstacle = lula.create_obstacle(lula.Obstacle.Type.CUBE)
-                obstacle.set_attribute(lula.Obstacle.Attribute.SIDE_LENGTHS, np.asarray(item.dimensions, float))
-            elif item.kind in ('sphere', 'capsule'):
-                kind = lula.Obstacle.Type.SPHERE if item.kind == 'sphere' else lula.Obstacle.Type.CYLINDER
-                obstacle = lula.create_obstacle(kind)
-                obstacle.set_attribute(lula.Obstacle.Attribute.RADIUS, float(item.radius))
-                if item.kind == 'capsule':
-                    obstacle.set_attribute(lula.Obstacle.Attribute.HEIGHT, float(item.height))
-            else:
-                raise PlanningFailure('unsupported_geometry', 'Unsupported static collision primitive',
-                                      {'path': item.path, 'kind': item.kind})
-            translation = base_rotation.T @ (np.asarray(item.position) - base_position)
-            rotation = base_rotation.T @ quat_matrix(_validated_quaternion(item.orientation))
+
+        def add_cuboid(center, dimensions, world_rotation):
+            obstacle = lula.create_obstacle(lula.Obstacle.Type.CUBE)
+            obstacle.set_attribute(lula.Obstacle.Attribute.SIDE_LENGTHS, np.asarray(dimensions, float))
+            translation = base_rotation.T @ (np.asarray(center) - base_position)
+            rotation = base_rotation.T @ world_rotation
             self._handles.append(world.add_obstacle(obstacle, lula.Pose3(lula.Rotation3(rotation), translation)))
+
+        half = FLOOR_SIDE_M / 2
+        add_cuboid((*base_position[:2], -half), (FLOOR_SIDE_M,) * 3, np.eye(3))
+        for box in boxes:
+            add_cuboid(box.center, box.dimensions, quat_matrix(_validated_quaternion(box.orientation)))
         self._planner._rrt.update_world_view()
         self._inspector = lula.create_robot_world_inspector(
             self._planner._robot_description, world.add_world_view())
         self._inspector.update_world_view()
 
-    def _configuration(self, q: np.ndarray, label: str, *, snapshot: StaticWorldSnapshot,
+    def _configuration(self, q: np.ndarray, label: str, *,
                        base_position: np.ndarray, base_rotation: np.ndarray,
                        excluded_pairs: frozenset[frozenset[str]]) -> None:
-        """Check the frozen world, unmasked self collisions and world-frame plane domains."""
+        """Check the frozen world, unmasked self collisions and finite floor coverage."""
         if self._inspector.in_collision_with_obstacle(q):
             raise PlanningFailure(label, 'Configuration intersects the frozen planning world')
         pairs = self._inspector.frames_in_self_collision(q)
@@ -208,10 +207,13 @@ class LulaGlobalPlanner:
             raise PlanningFailure(label, 'Configuration has non-adjacent self collision', {'pairs': unmasked})
         base_centers = np.asarray(self._inspector.collision_sphere_positions(q))
         world_centers = base_centers @ base_rotation.T + base_position
-        try:
-            snapshot.assert_within_domains(world_centers, self._inspector.collision_sphere_radii())
-        except ValueError as error:
-            raise PlanningFailure('unsupported_geometry', str(error)) from error
+        radii = np.asarray(self._inspector.collision_sphere_radii(), float).reshape(-1)
+        if (world_centers.shape != (len(radii), 3) or not np.isfinite(world_centers).all()
+                or not np.isfinite(radii).all() or np.any(radii < 0.)):
+            raise PlanningFailure('unsupported_geometry', 'Invalid world collision spheres')
+        if (np.any(np.abs(world_centers[:, :2] - base_position[:2]) + radii[:, None] > FLOOR_SIDE_M / 2)
+                or np.any(world_centers[:, 2] - radii < -FLOOR_SIDE_M)):
+            raise PlanningFailure('unsupported_geometry', 'Robot collision sphere leaves the finite floor domain')
 
     @staticmethod
     def _validate_route(route: np.ndarray, start_q: np.ndarray, goal_q: np.ndarray,
@@ -265,7 +267,7 @@ class LulaGlobalPlanner:
             check_configuration(q, 'trajectory_failed')
         return count
 
-    def plan(self, target: Pose, start_q: ArrayLike, snapshot: StaticWorldSnapshot,
+    def plan(self, target: Pose, start_q: ArrayLike, boxes: tuple[ObstacleBox, ...],
              position_tolerance: float, orientation_tolerance: float) -> LulaPlanResult:
         """Publish one summary for each frozen-world planning request."""
         outcomes = []
@@ -274,7 +276,7 @@ class LulaGlobalPlanner:
             ik_candidates_attempted=0, rrt_waypoints=0, rrt_seconds=0.)
         self._last_diagnostics = diagnostics
         try:
-            result = self._plan(target, start_q, snapshot, position_tolerance, orientation_tolerance, diagnostics)
+            result = self._plan(target, start_q, boxes, position_tolerance, orientation_tolerance, diagnostics)
         except Exception as error:
             diagnostics['state'] = 'failed'
             if len(outcomes) < diagnostics['ik_candidates_attempted']:
@@ -286,7 +288,7 @@ class LulaGlobalPlanner:
         diagnostics['state'] = 'planned'
         return result
 
-    def _plan(self, target: Pose, start_q: ArrayLike, snapshot: StaticWorldSnapshot,
+    def _plan(self, target: Pose, start_q: ArrayLike, boxes: tuple[ObstacleBox, ...],
               position_tolerance: float, orientation_tolerance: float, diagnostics: dict) -> LulaPlanResult:
         """Validate the start, then try each full-pose IK solution against the same frozen world."""
         self.clear()
@@ -300,7 +302,12 @@ class LulaGlobalPlanner:
             raise PlanningFailure('joint_mapping_failed', 'IK and RRT joint orders differ')
         position, orientation = self.backend.robot.get_world_pose()
         position, orientation = np.asarray(position, float), np.asarray(orientation, float)
-        base_position = position * float(snapshot.meters_per_unit)
+        meters_per_unit = float(self._planner._meters_per_unit)
+        if not math.isfinite(meters_per_unit) or meters_per_unit <= 0.:
+            raise PlanningFailure('unsupported_geometry', 'Stage units must be finite and positive')
+        if position.shape != (3,) or not np.isfinite(position).all():
+            raise PlanningFailure('unsupported_geometry', 'Floor registration requires a finite robot position')
+        base_position = position * meters_per_unit
         base_rotation = quat_matrix(_validated_quaternion(orientation))
         self._planner.set_robot_base_pose(position, orientation)
         solver.set_robot_base_pose(position, orientation)
@@ -309,15 +316,15 @@ class LulaGlobalPlanner:
         self._planner.set_random_seed(self.seed)
         if not self._planner._rrt.set_param('seed', self.seed):
             raise PlanningFailure('planner_unavailable', 'Installed Lula rejected the recorded RRT seed')
-        self._register(snapshot, base_position, base_rotation)
-        diagnostics['static_obstacles'] = len(snapshot.obstacles)
+        self._register(boxes, base_position, base_rotation)
+        diagnostics['mapped_obstacles'] = len(boxes)
         excluded_pairs = adjacent_self_collision_pairs(config['urdf_path'])
         model = self._collision_model
         if model is not None:
             excluded_pairs |= model.certified_self_collision_exclusions
             diagnostics['certified_self_collision_exclusions'] = [
                 sorted(pair) for pair in model.certified_self_collision_exclusions]
-        check_configuration = partial(self._configuration, snapshot=snapshot, base_position=base_position,
+        check_configuration = partial(self._configuration, base_position=base_position,
                                       base_rotation=base_rotation, excluded_pairs=excluded_pairs)
 
         lower, upper = (np.asarray(value, float) for value in solver.get_cspace_position_limits())
@@ -333,8 +340,8 @@ class LulaGlobalPlanner:
             diagnostics['enhanced_model_metadata_sha256'] = model.metadata_sha256
             diagnostics['collision_model_fingers'] = model.check_gripper(self.backend.robot)
             fixed_position, fixed_rotation = solver.compute_forward_kinematics(model.base_link, start_q)
-            diagnostics['base_geometry_preflight'] = model.preflight_base(snapshot,
-                np.asarray(fixed_position) * float(snapshot.meters_per_unit), fixed_rotation)
+            diagnostics['base_geometry_preflight'] = model.preflight_base(boxes,
+                np.asarray(fixed_position) * meters_per_unit, fixed_rotation)
         try:
             check_joint_limits(start_q[None, :], lower, upper)
             check_configuration(start_q, 'invalid_start')

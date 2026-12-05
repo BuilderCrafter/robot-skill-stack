@@ -95,13 +95,13 @@ class VetoPlanner:
 
     def __getattr__(self,name):return getattr(self.primary,name)
 
-    def plan(self,target,start_q,world,**tolerances):
+    def plan(self,target,start_q,boxes,**tolerances):
         from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
         instant=(self.backend.world.current_time,self.backend.world.current_time_step_index)
         if self.source_capture is not None:
             self.source_capture(self.backend.motion_strategy.last_plan_trace.get('mapping'))
         context=self.observer.context()
-        plan=self.primary.plan(target,start_q,world,**tolerances)
+        plan=self.primary.plan(target,start_q,boxes,**tolerances)
         times,q=fixture.sample_trajectory(plan)
         payload=dict(context,route_joint_names=list(plan.joint_names),route=plan.route.tolist(),
             trajectory_times=times.tolist(),trajectory_q=q.tolist(),stop_on_collision=True)
@@ -134,16 +134,20 @@ class VetoPlanner:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source',choices=('ground_truth','rgbd'),required=True)
+    parser.add_argument('--open-workspace', action='store_true', help='Run the GT case without the detour fixtures')
     parser.add_argument('--result',type=Path,required=True)
     parser.add_argument('--artifacts-dir',type=Path,required=True)
-    args=parser.parse_args();args.artifacts_dir.mkdir(parents=True,exist_ok=False)
+    args=parser.parse_args()
+    if args.open_workspace and args.source != 'ground_truth':
+        parser.error('--open-workspace requires ground_truth')
+    args.artifacts_dir.mkdir(parents=True,exist_ok=False)
     if np.__version__!='1.26.4':raise RuntimeError('Use unchanged launcher and NumPy1.26.4')
     print(f'Test NumPy: {np.__version__}',flush=True)
     from isaacsim import SimulationApp
     app=SimulationApp({'headless':True});state={};checks={};error=None
-    global fixture,PhysicalMotionEvaluator,robot_parts_from_capture,physical_obstacles_from_static
+    global fixture,PhysicalMotionEvaluator,robot_parts_from_capture
     from tests.support import global_native as fixture
-    from tests.support.global_physical import PhysicalMotionEvaluator,robot_parts_from_capture,physical_obstacles_from_static
+    from tests.support.global_physical import PhysicalMotionEvaluator,robot_parts_from_capture
     from tests.support.isaac_async import run_kit_coroutine
     async def evaluate():
         import omni.kit.app
@@ -153,10 +157,10 @@ def main():
         from robot_skill_stack.common.types import Pose
         from robot_skill_stack.integrations.isaac.bootstrap import build_runtime
         from robot_skill_stack.integrations.isaac.manipulation.motion.direct import DirectRmpflowStrategy
-        from tests.support.physical_scene import capture_static_world
+        from tests.support.physical_scene import capture_physical_obstacles
         bundle=observer=None;original_factory=None;original_submit=None;inputs=deque(maxlen=4);selected_inputs=[]
         rgbd=args.source=='rgbd'
-        objects=json.loads((fixture.ROOT/'tests/fixtures/global_partial.json').read_text()) if rgbd else []
+        objects=json.loads((fixture.ROOT/'tests/fixtures/global_partial.json').read_text()) if not args.open_workspace else []
         stage=fixture.prepare_stage(app)
         for index,item in enumerate(objects):
             cube=UsdGeom.Cube.Define(stage,item['path']);cube.GetSizeAttr().Set(1.)
@@ -181,6 +185,7 @@ def main():
                 poses=np.array([[*ordered[p]['center'],0.,0.,0.,1.] for p in view.prim_paths],np.float32)
                 for item in objects:stage.GetPrimAtPath(item['path']).GetAttribute('xformOp:translate').Set(Gf.Vec3d(*item['center']))
                 view.set_transforms(poses,np.arange(len(poses),dtype=np.int32));before=np.asarray(view.get_transforms()).copy()
+            placed_at=time.monotonic()
             if rgbd:
                 service=bundle.spatial_mapping;original_submit=service.submit
                 def retained(payload):
@@ -192,22 +197,34 @@ def main():
                     await omni.kit.app.get_app().next_update_async()
                     if time.monotonic()-started>=8. and service.health['published']-published>=8 and service.health['fresh']:break
                 state['warmup_health']=dict(service.health)
+            elif objects:
+                # The current GT packet must describe geometry after the fixtures moved into place.
+                while time.monotonic()-placed_at < 5.:
+                    await omni.kit.app.get_app().next_update_async()
+                    publication=bundle.spatial_mapping.snapshot()
+                    if publication.timestamp is not None and publication.timestamp >= placed_at:
+                        break
+            state['mapping_before_request']=dict(bundle.spatial_mapping.health)
             observer=Observer(bundle)
             paths=tuple(str(p.GetPath()) for p in stage.Traverse())
             meshes,cooking=fixture._capture_robot_meshes(stage,stage.GetPrimAtPath('/Franka'))
             checks['capture_no_usd_prim_side_effects']=paths==tuple(str(p.GetPath()) for p in stage.Traverse())
-            physical=capture_static_world(stage,'/Franka')
-            parts=robot_parts_from_capture(meshes);obstacles=physical_obstacles_from_static(physical)
+            obstacles=capture_physical_obstacles(stage, backend.robot.prim_path)
+            parts=robot_parts_from_capture(meshes)
             checks['all_eleven_physical_robot_bodies']=len({p.body for p in parts})==11
             original_factory=strategy._planner_factory
             def pin_source(frozen):
-                if frozen is not None:
+                from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
+                if frozen is None or (objects and frozen.timestamp < placed_at):
+                    raise PlanningFailure('acceptance_source_time', 'Planning input predates the physical fixture placement')
+                if rgbd:
                     selected=next((p for p in inputs if p.generation==frozen.generation and min(f.acquired_at for f in p.frames)==frozen.timestamp),None)
                     if selected is not None:selected_inputs[:]=[selected]
-            strategy._planner_factory=lambda backend,**options:VetoPlanner(original_factory(backend,**options),backend,observer,parts,obstacles,state,rgbd,pin_source if rgbd else None)
+            strategy._planner_factory=lambda backend,**options:VetoPlanner(original_factory(backend,**options),backend,observer,parts,obstacles,state,bool(objects),pin_source)
             observer.sample();initial=np.asarray(backend.robot.get_joint_positions()).copy()
             result=await bundle.runtime.execute_async('move_to_pose',target=Pose(fixture.GOAL,fixture.ORIENTATION),position_tolerance=.025,orientation_tolerance=.10)
             state['motion']=result;state['strategy_after_motion']=dict(strategy.diagnostics)
+            state['mapping_after_request']=dict(bundle.spatial_mapping.health)
             pose=backend.get_end_effector_pose();state['position_error_m']=float(np.linalg.norm(pose.position-np.asarray(fixture.GOAL)))
             checks.update(actual_motion_succeeded=result.ok,endpoint_position_within_tolerance=state['position_error_m']<=.025,
                 physical_veto_allowed=state.get('physical_evaluation',{}).get('execution_allowed') is True,
@@ -217,12 +234,17 @@ def main():
                 arm_actions_observed=bool(observer.actions),planner_closed=state.get('planner_closed') is True)
             if objects:checks['physical_fixtures_unchanged']=np.array_equal(before,np.asarray(view.get_transforms()))
             frozen=strategy.last_plan_trace.get('mapping')
-            snapshot=strategy.last_plan_trace.get('snapshot')
-            checks['mapping_publication_used']=bool(frozen and snapshot and frozen.timestamp==snapshot.timestamp)
+            checks['mapping_publication_used']=frozen is not None
+            if frozen:
+                state['publication']=dict(generation=frozen.generation,revision=frozen.revision,
+                    timestamp=frozen.timestamp,age_s=frozen.evaluated_at-frozen.timestamp,
+                    occupied_boxes=fixture.serial(frozen.obstacles.boxes))
+                if objects:
+                    checks['publication_after_placement']=frozen.timestamp >= placed_at
             if rgbd:
                 checks['original_timestamp_and_source_preserved']=bool(frozen and frozen.timestamp==min(f['acquired_at'] for f in frozen.source_frames))
-                checks['qualified_reconstructed_world']=bool(frozen and frozen.inferred.reason is None and len(frozen.inferred.models)==2)
-                checks['camera_proxy_budget_preserved']=bool(snapshot and len(snapshot.obstacles) - len(snapshot.plane_domains) <= 64)
+                checks['qualified_reconstructed_world']=bool(frozen and frozen.inferred and frozen.inferred.reason is None and len(frozen.inferred.models)==2)
+                checks['camera_proxy_budget_preserved']=0 <= result.details.get('mapped_obstacles', 65) <= 64
                 if frozen:
                     state['inferred']=fixture.serial(frozen.inferred)
                     selected=selected_inputs[0] if selected_inputs else None
@@ -248,7 +270,7 @@ def main():
     try:run_kit_coroutine(evaluate(),app)
     except BaseException:error=traceback.format_exc()
     finally:
-        result=dict(status='PASS' if error is None and checks and all(checks.values()) else 'FAIL',source=args.source,checks=checks,metrics=fixture.serial(state),error=error,
+        result=dict(status='PASS' if error is None and checks and all(checks.values()) else 'FAIL',source=args.source,open_workspace=args.open_workspace,checks=checks,metrics=fixture.serial(state),error=error,
             limitation='Independent sampled cooked-geometry veto and native contact observations do not certify continuous collision safety.')
         args.result.parent.mkdir(parents=True,exist_ok=True);args.result.write_text(json.dumps(result,indent=2)+'\n')
         print(json.dumps(dict(status=result['status'],source=args.source,checks=checks,error=error)),flush=True)

@@ -121,11 +121,10 @@ class NumericalTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
-    def test_mapping_worker_product_reaches_opt_in_adapter_with_original_source_and_support(self):
+    def test_mapping_worker_preserves_oriented_geometry_and_original_exposure(self):
         from tests.unit.test_frozen_rgbd_world import FrozenRgbdCaptureTests
-        from tests.unit.test_global_frozen_rgbd_v5 import support
         from robot_skill_stack.runtime.process_worker import _TransportPickler
-        from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_mapping_world
+        from robot_skill_stack.world.spatial_mapping.frozen import select_mapping_publication
         fixture = FrozenRgbdCaptureTests()
         source = fixture.prepared(support=0.)
         self.addCleanup(fixture.doCleanups)
@@ -136,20 +135,12 @@ class PublicationTests(unittest.TestCase):
         stream = io.BytesIO()
         _TransportPickler(stream,protocol=5).dump(result)
         np.testing.assert_array_equal(pickle.loads(stream.getvalue()).inferred.models[0]['center'],geometry['center'])
-        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
-                   return_value=support()):
-            backend = NS(robot=NS(prim_path='/Franka'))
-            occupied, old = capture_mapping_world(backend, source)
-            source.settings = replace(source.settings, obstacle_representation='reconstructed')
-            inferred, new = capture_mapping_world(backend, source)
-        self.assertIs(new.inferred,result.inferred)
-        self.assertIs(old._snapshot,new._snapshot)
-        self.assertEqual(new.timestamp,100.15)
-        self.assertEqual(new.source_frames[0]['token'],(3,3*.1))
-        self.assertEqual(inferred.obstacles[0],occupied.obstacles[0])
-        self.assertEqual(len(occupied.obstacles), 1 + len(old.obstacles.boxes))
-        _, box = inferred.obstacles
-        np.testing.assert_array_equal(box.position,geometry['center'])
+        view = select_mapping_publication(source)
+        self.assertIs(view.inferred, result.inferred)
+        self.assertEqual(view.timestamp, 100.15)
+        self.assertEqual(view.source_frames[0]['token'], (3,3*.1))
+        box, = rec.combine(view)
+        np.testing.assert_array_equal(box.center,geometry['center'])
         np.testing.assert_array_equal(box.dimensions,geometry['dimensions'])
         np.testing.assert_allclose(box.orientation, (math.cos(.35/2), 0., 0., math.sin(.35/2)))
 

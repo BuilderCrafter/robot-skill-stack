@@ -34,7 +34,7 @@ def prepare_ground_truth(stage: Usd.Stage | None = None, *,
     if stage is None:
         raise RuntimeError('No active USD stage for ground-truth mapping')
 
-    composition_errors = stage.GetCompositionErrors()
+    composition_errors = stage.GetPseudoRoot().GetPrimIndex().rootNode.layerStack.localErrors
     if composition_errors:
         raise RuntimeError(f'Unresolved USD scene composition: {composition_errors}')
 
@@ -57,6 +57,9 @@ def prepare_ground_truth(stage: Usd.Stage | None = None, *,
             continue
         if not prim.IsLoaded():
             raise RuntimeError(f'Unloaded USD geometry payload: {path}')
+        errors = prim.GetPrimIndex().localErrors
+        if errors:
+            raise RuntimeError(f'Unresolved USD scene composition at {path}: {errors}')
         if not prim.IsA(UsdGeom.Gprim):
             continue
         collision_enabled = (prim.HasAPI(UsdPhysics.CollisionAPI) and

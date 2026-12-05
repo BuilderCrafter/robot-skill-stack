@@ -21,7 +21,7 @@ from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 
 if TYPE_CHECKING:
     from isaacsim.robot.manipulators.examples.franka import Franka
-    from .static_world import StaticWorldSnapshot
+    from robot_skill_stack.world.spatial_mapping import ObstacleBox
 
 
 MODEL_DIRECTORY = Path(__file__).resolve().parents[5] / 'config' / 'motion'
@@ -112,61 +112,28 @@ class EnhancedCollisionModel:
         except Exception as error:
             raise PlanningFailure('unsupported_gripper_configuration', str(error), details) from error
 
-    def preflight_base(self, snapshot: StaticWorldSnapshot, frame_position_m: ArrayLike,
-                        frame_rotation: ArrayLike) -> dict[str, object]:
-        """Reject possible base collisions before RRT using an enclosing ball.
-
-        An enclosing ball can falsely obstruct a finite nearby obstacle. For a
-        certified plane only, the cooked-solid AABB corners prove half-space
-        nonpenetration without falsely rejecting the mounted base's tangency.
-        """
+    def preflight_base(self, boxes: tuple[ObstacleBox, ...], frame_position_m: ArrayLike,
+                       frame_rotation: ArrayLike) -> dict[str, object]:
+        """Check mounted-base corners against Z=0 and the enclosing sphere against each mapped box."""
         position = _finite(frame_position_m, (3,), 'Base-frame position')
         rotation = _finite(frame_rotation, (3, 3), 'Base-frame rotation')
         if not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-9, rtol=0):
             raise PlanningFailure('collision_model_invalid', 'Base-frame rotation is not orthonormal')
         base_center = rotation @ np.asarray(self.base_center) + position
         base_corners = np.asarray(self.base_corners) @ rotation.T + position
-        checks = []
-        for obstacle in snapshot.obstacles:
-            if (obstacle.source_kind == 'Plane'
-                    and obstacle.approximation == 'plane_halfspace_clipped_to_certified_domain'):
-                matches = [item for item in snapshot.plane_domains if item.path == obstacle.path]
-                if len(matches) != 1:
-                    raise PlanningFailure('unsupported_geometry', 'Mounted-base plane has no unique certified domain')
-                domain = matches[0]
-                plane_rotation = quat_matrix(domain.orientation)
-                slab_center = np.asarray(domain.position) - plane_rotation[:, 2] * domain.depth_m / 2
-                if (obstacle.maximum_surface_error_m != 0.
-                        or not np.allclose(quat_matrix(obstacle.orientation), plane_rotation, atol=1e-10, rtol=0)
-                        or not np.allclose(obstacle.position, slab_center, atol=1e-9, rtol=0)
-                        or not np.allclose(obstacle.dimensions,
-                            [2 * domain.half_width_m, 2 * domain.half_width_m, domain.depth_m], atol=1e-9, rtol=0)):
-                    raise PlanningFailure('unsupported_geometry', 'Mounted-base plane and certified slab disagree')
-                try:
-                    domain.assert_contains(base_corners, np.zeros(len(base_corners)))
-                except ValueError as error:
-                    raise PlanningFailure('unsupported_geometry', str(error)) from error
-                clearance = float(np.min((base_corners - np.asarray(domain.position)) @ plane_rotation[:, 2]))
-                method = 'cooked-base AABB corners versus certified plane halfspace'
-            else:
-                offset = (base_center - np.asarray(obstacle.position)) @ quat_matrix(obstacle.orientation)
-                if obstacle.kind == 'cuboid':
-                    distance = np.linalg.norm(np.maximum(np.abs(offset) - np.asarray(obstacle.dimensions) / 2, 0.))
-                elif obstacle.kind == 'sphere':
-                    distance = np.linalg.norm(offset) - obstacle.radius
-                elif obstacle.kind == 'capsule':
-                    nearest = np.array([0., 0., np.clip(offset[2], -obstacle.height / 2, obstacle.height / 2)])
-                    distance = np.linalg.norm(offset - nearest) - obstacle.radius
-                else:
-                    raise PlanningFailure('unsupported_geometry', 'Unsupported fixed-base obstacle primitive')
-                clearance = float(distance - self.base_radius)
-                method = 'cooked-base enclosing sphere versus finite obstacle'
-            checks.append(dict(path=obstacle.path, clearance_lower_bound_m=clearance, method=method))
-            if clearance < 0. or (method.endswith('finite obstacle') and clearance == 0.):
-                raise PlanningFailure('base_geometry_rejected',
-                    'Fixed-base enclosure cannot establish clearance from the frozen obstacle',
-                    dict(base_preflight=checks, conservative_rejection=True,
-                        physical_collision_proven=False))
+        floor_clearance = float(np.min(base_corners[:, 2]))
+        checks = [dict(id='floor', clearance_lower_bound_m=floor_clearance)]
+        if floor_clearance < 0.:
+            raise PlanningFailure('base_geometry_rejected', 'Fixed-base bounds extend below the floor',
+                                  dict(base_preflight=checks))
+        for box in boxes:
+            offset = (base_center - box.center) @ quat_matrix(box.orientation)
+            distance = np.linalg.norm(np.maximum(np.abs(offset) - np.asarray(box.dimensions) / 2, 0.))
+            clearance = float(distance - self.base_radius)
+            checks.append(dict(id=box.id, clearance_lower_bound_m=clearance))
+            if clearance <= 0.:
+                raise PlanningFailure('base_geometry_rejected', 'Fixed-base enclosure touches or overlaps a mapped box',
+                    dict(base_preflight=checks, conservative_rejection=True, physical_collision_proven=False))
         return dict(checks=checks, fixed_base_frame=self.base_link,
             all_configurations=True, conservative_finite_obstacle_enclosure=True)
 

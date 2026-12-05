@@ -18,7 +18,8 @@ acceptance path uses the existing Isaac scientific environment. Production adds
 no dependency. Tests requiring native SDK construction belong to native groups.
 
 Coverage includes direct/backend delegation, skills and held state, BT/runtime
-ownership, Franka solver initialization, global Lula/joint routes/static world/enhanced model,
+ownership, Franka solver initialization, global Lula registration, joint routes,
+finite floor coverage and the enhanced collision model,
 frozen RGB-D assembly and admission, source timestamps and FREE evidence,
 reconstruction, self-filtering, occupancy/obstacle extraction, process-worker
 immutability/isolation, observation lifecycle and GUI/bootstrap behavior.
@@ -52,7 +53,7 @@ Run one Isaac process at a time and use fresh output directories:
 
 | Group | Retained coverage |
 |---|---|
-| `global` | Enhanced GT with voxel-derived boxes, then nominal partial reconstructed RGB-D. Both use mapping and an independent physical veto |
+| `global` | GT and reconstructed RGB-D detours through the same physical fixtures, plus an open-workspace GT movement. All use the independent physical veto |
 | `spatial_mapping` | Normal asynchronous runtime, source matrix, Stop/Play, failure/recovery, reinitialization and shutdown |
 | `isaac` | Perception discovery/manipulation and explicit direct Pick/Home/Place/cancellation |
 | `regression` | Ordinary manipulation benchmark, grasp planning, reactive object-motion Pick rechecks, recovery, multi-object and placement feasibility |
@@ -74,6 +75,8 @@ Individual headless acceptance commands:
   --result outputs/NEW-gt/result.json --artifacts-dir outputs/NEW-gt
 ./run_isaac_python.sh tests/isaac/test_global_planning.py --source rgbd \
   --result outputs/NEW-rgbd/result.json --artifacts-dir outputs/NEW-rgbd
+./run_isaac_python.sh tests/isaac/test_global_planning.py --source ground_truth --open-workspace \
+  --result outputs/NEW-open/result.json --artifacts-dir outputs/NEW-open
 ./run_isaac_python.sh tests/spatial_mapping/test_runtime_integration.py --headless --lifecycle-only \
   --result outputs/NEW-lifecycle/result.json --artifacts-dir outputs/NEW-lifecycle
 ```
@@ -88,11 +91,11 @@ numeric/cooked-geometry reference helpers. It does not import research scripts.
 Each selected plan uses normal production source capture and IK. Actual PhysX
 cooked geometry, independent URDF FK, original route/spline sampling, query budgets
 and numerical allowances can veto execution before any arm command. Physical
-references never enter the RGB-D planning world. The RGB-D check also requires a
-meaningful detour and physically obstructed same-endpoint straight control, checks
-original source timestamps/selected occupied union/budget, then verifies a closed
-source is refused without commands or fallback. The latter is a controlled failure
-probe after the successful motion, not an automatic source retry.
+references are confined to the evaluator. Both detour cases require a meaningful
+detour and an obstructed straight control between the same endpoints. The RGB-D
+case also checks the camera timestamps and proxy budget, records the original
+occupied boxes, then closes the source and verifies that the next request issues
+no arm commands.
 
 ## Acceptance evidence
 
@@ -106,12 +109,23 @@ GUI unit tests use the real extension callbacks with a test UI; native runtime
 construction exercises the same bootstrap. The final workstation GUI display
 still needs its normal operator review.
 
-Earlier native GT measurements used exact scene colliders. The mapped GT route
-awaits representative native validation after Phase 2. Reconstructed RGB-D has
-limited throughput, narrow freshness margins, qualified-surface/proxy constraints
-and possible persistent-return refusal. Do not weaken safety/source checks or
-retry exposures until a favorable result appears. Sampled clearance/zero contacts
-do not certify continuous safety. See [integration results](integration-rgbd-global-rrt.md).
+The native reconstructed RGB-D detour registered 24 mapped boxes. The sampled
+physical veto admitted the route and rejected its straight control. The arm
+reached the goal within 1.29 mm with zero reported contacts over 137 observed
+physics steps. Source age at selection was 0.601 s.
+
+The GT detour and GT open-workspace control published three and one mapped boxes,
+respectively. Both failed fixed-base preflight before RRT or arm commands. The
+authored `/World/GroundPlane/CollisionMesh` and `CollisionPlane` both have
+zero-thickness GT bounds at Z = 0. Boundary-inclusive voxelization selected
+both adjacent layers. The resulting 1.15 × 1.20 × 0.02 m cuboid reached 10 mm
+above the floor, giving a conservative sphere clearance of −79.74 mm. The
+analytic floor passed in both cases. A targeted follow-up would exclude just
+these verified support-only inputs at GT acquisition, before they merge with
+other occupancy. Above-floor and mixed obstacle evidence must be preserved.
+
+Sampled clearance and contact counts describe only the observed run. RGB-D
+freshness and reconstruction limits still apply. See [integration results](integration-rgbd-global-rrt.md).
 
 Historical benchmark drivers, research-only tests and large experimental reports
 are excluded from this integration. The preserved development branch retains that

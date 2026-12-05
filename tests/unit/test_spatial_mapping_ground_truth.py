@@ -33,6 +33,7 @@ class Prim:
         self.purpose, self.collision = purpose, collision
         self.bounds = bounds
 
+    def GetPrimIndex(self): return NS(localErrors=[])
     def GetPath(self): return self.path
     def IsActive(self): return True
     def IsDefined(self): return True
@@ -71,7 +72,9 @@ def usd_fixture(prims):
               XformCache=lambda t: NS(GetLocalToWorldTransform=lambda p: p.matrix.T),
               BBoxCache=Mock(return_value=NS(ComputeWorldBound=bound)),
               GetStageMetersPerUnit=lambda stage: stage.meters_per_unit)
-    stage = NS(Traverse=Mock(return_value=prims), meters_per_unit=1., GetCompositionErrors=Mock(return_value=[]))
+    root_index = NS(rootNode=NS(layerStack=NS(localErrors=[])))
+    stage = NS(Traverse=Mock(return_value=prims), meters_per_unit=1.,
+               GetPseudoRoot=lambda: NS(GetPrimIndex=lambda: root_index))
     return stage, NS(Usd=usd, UsdGeom=geom, UsdPhysics=NS(CollisionAPI=CollisionAPI))
 
 
@@ -118,6 +121,12 @@ class GroundTruthGeometryTests(unittest.TestCase):
         self.assertEqual({tuple(cell) for cell in indices},{(0,0,0),(1,0,0)})
         edge = self.raster([Prim('/Edge','sphere',matrix=transform((.024,.005,.005)),radius=.0005)])
         self.assertEqual(edge.tolist(),[[2,0,0]])
+
+    def test_unresolved_object_reference_refuses_gt_input(self):
+        prim = Prim('/Missing', 'xform')
+        prim.GetPrimIndex = lambda: NS(localErrors=['unresolved asset'])
+        with self.assertRaisesRegex(RuntimeError, '/Missing'):
+            self.prepare([prim])
 
     def test_candidate_budget_is_shared_and_unsupported_aabbs_form_a_union(self):
         self.spec = GridSpec((0.,0.,0.),(.03,.03,.03))

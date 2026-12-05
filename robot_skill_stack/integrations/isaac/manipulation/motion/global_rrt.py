@@ -14,15 +14,14 @@ from robot_skill_stack.common.types import GripperState, Pose
 from robot_skill_stack.manipulation.backend import BackendResult
 from robot_skill_stack.manipulation.motion import MappingSourceProvider
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, simulation_progress
+from robot_skill_stack.world.spatial_mapping.frozen import MappingSourceError, select_mapping_publication
 from .collision_model import EnhancedCollisionModel, load_enhanced_collision_model, validate_model_selection
 from .franka_joints import map_arm_joints
-from .frozen_rgbd import capture_mapping_world
 from .lula_global import LulaGlobalPlanner
-from .static_world import StaticWorldSnapshot
 
 if TYPE_CHECKING:
     from isaacsim.core.utils.types import ArticulationAction
-    from robot_skill_stack.world.spatial_mapping import MappingReadView, MappingService
+    from robot_skill_stack.world.spatial_mapping import MappingReadView, MappingService, ObstacleBox
     from ..franka_backend import IsaacFrankaBackend
 
 
@@ -34,8 +33,7 @@ def _action(**kwargs) -> ArticulationAction:
 class GlobalRrtStrategy:
     """Plan against one frozen world and follow the validated trajectory on Kit.
 
-    Live mapping can publish throughout execution. The trace retains the exact
-    planning snapshot and its original mapping publication.
+    The trace retains the original publication while live mapping continues.
     """
     supports_contact_motion = False
     tracking_limit_rad = .15
@@ -50,21 +48,20 @@ class GlobalRrtStrategy:
         self, backend: IsaacFrankaBackend, *, seed: int = 123456, max_iterations: int = 10000,
         mapping_source_provider: MappingSourceProvider, collision_model: str = 'stock',
         planner_factory: Callable[..., LulaGlobalPlanner] = LulaGlobalPlanner,
-        world_capture: Callable[[IsaacFrankaBackend, MappingService], tuple[StaticWorldSnapshot, MappingReadView]] = capture_mapping_world,
         action_factory: Callable[..., ArticulationAction] = _action, clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._backend = backend
         self.seed, self.max_iterations = seed, max_iterations
         self.collision_model = validate_model_selection(collision_model)
         self._mapping_source_provider = mapping_source_provider
-        self._planner_factory, self._world_capture = planner_factory, world_capture
+        self._planner_factory = planner_factory
         self._action, self._clock = action_factory, clock
         self._owner, self._closed, self._epoch = threading.get_ident(), False, 0
         self._active_planner: LulaGlobalPlanner | None = None
         self._last_action: ArticulationAction | None = None
         self._state = "ready"
         self._details: dict = {}
-        self.last_plan_trace: dict[str, StaticWorldSnapshot | MappingReadView] = {}
+        self.last_plan_trace: dict[str, MappingReadView] = {}
 
     @property
     def diagnostics(self) -> dict[str, object]:
@@ -122,7 +119,7 @@ class GlobalRrtStrategy:
         finally:
             audit['wait_seconds'] = self._clock()-started
 
-    async def _planning_world(self, epoch: int, model: EnhancedCollisionModel | None) -> StaticWorldSnapshot:
+    async def _planning_boxes(self, epoch: int, model: EnhancedCollisionModel | None) -> tuple[ObstacleBox, ...]:
         """Resolve the late-bound service and pin one publication before planning."""
         try:
             source = self._mapping_source_provider()
@@ -145,14 +142,21 @@ class GlobalRrtStrategy:
                 self._details['gripper_contract'] = model.check_gripper(self._backend.robot)
             if self._mapping_source_provider() is not source:
                 raise PlanningFailure('planning_source_changed', 'Mapping service changed after admission.')
-        self._state = "capturing_world"
-        self._details['planning_source_captures'] += 1
-        snapshot, view = self._world_capture(self._backend, source)
+        self._state = "selecting_obstacles"
+        try:
+            view = select_mapping_publication(source)
+        except MappingSourceError as error:
+            raise PlanningFailure('planning_source_' + error.code, str(error)) from error
         if expected is not None and (view.generation, view.revision, view.timestamp) != expected:
             raise PlanningFailure('planning_source_changed', 'Mapping publication changed after admission.')
         self.last_plan_trace['mapping'] = view
-        self.last_plan_trace["snapshot"] = snapshot
-        return snapshot
+        if settings.obstacle_representation == 'occupied':
+            return view.obstacles.boxes
+        from robot_skill_stack.world.spatial_mapping.reconstruction import combine
+        try:
+            return tuple(combine(view))
+        except ValueError as error:
+            raise PlanningFailure('planning_source_reconstruction', str(error)) from error
 
     def _assert_owner(self) -> None:
         if threading.get_ident() != self._owner:
@@ -194,8 +198,7 @@ class GlobalRrtStrategy:
         initial_time = initial_index = None
         pos_tol = backend.position_tolerance if position_tolerance is None else position_tolerance
         ori_tol = backend.orientation_tolerance if orientation_tolerance is None else orientation_tolerance
-        self._details.update(position_tolerance_m=pos_tol, orientation_tolerance_rad=ori_tol,
-            planning_source_captures=0, active_world_obstacle_refreshes=0)
+        self._details.update(position_tolerance_m=pos_tol, orientation_tolerance_rad=ori_tol)
         try:
             self._live(epoch)
             if (target.frame != "world" or target.orientation is None
@@ -211,7 +214,7 @@ class GlobalRrtStrategy:
             if self.collision_model == 'enhanced':
                 model = load_enhanced_collision_model()
                 self._details['gripper_contract'] = model.check_gripper(backend.robot)
-            snapshot = await self._planning_world(epoch, model)
+            boxes = await self._planning_boxes(epoch, model)
             self._live(epoch)
             model_options = {} if model is None else dict(collision_model=self.collision_model)
             planner = self._planner_factory(backend, seed=self.seed, max_iterations=self.max_iterations,
@@ -228,7 +231,7 @@ class GlobalRrtStrategy:
             plan = None
             started = self._clock()
             try:
-                plan = planner.plan(target, start_q, snapshot,
+                plan = planner.plan(target, start_q, boxes,
                     position_tolerance=pos_tol, orientation_tolerance=ori_tol)
             finally:
                 self._details["planning_and_validation_wall_seconds"] = self._clock()-started
@@ -353,7 +356,7 @@ class GlobalRrtStrategy:
             self._details["failure_message"] = str(error)
             raise
         except Exception as error:
-            code = ("unsupported_geometry" if self._state == "capturing_world" else
+            code = ("planning_source_unavailable" if self._state == "selecting_obstacles" else
                     "execution_failure" if self._state == "executing" else "planning_failure")
             result = self._failure(PlanningFailure(code,
                 f"Global {code}: {type(error).__name__}: {error}"))

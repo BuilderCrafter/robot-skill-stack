@@ -88,8 +88,8 @@ Reconstructed mode qualifies measured yaw boxes in the same completion. Observed
 cuboids remain unless all eight corners lie inside inferred geometry. Floor
 cuboids are retained and combined camera geometry is limited to 64 proxies.
 Missing six-face evidence and contradictory measured FREE rays refuse inference.
-No GT obstacle geometry or fixture identity enters reconstruction. Known support
-is captured separately through the planner's explicit support-plane allowlist.
+No GT obstacle geometry or fixture identity enters reconstruction. Lula registers
+the physical floor at world Z = 0 independently of the mapping source.
 
 The RGB-D global source requires enhanced collision geometry and automatic robot
 filtering. Selection enforces current generation, healthy fresh occupancy and

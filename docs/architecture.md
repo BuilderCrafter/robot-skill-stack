@@ -79,8 +79,8 @@ The immutable frozen world retains generation, revision, original timestamps,
 calibration, occupied evidence and uncertainty. The occupied representation uses
 selected cell cuboids. Reconstructed mode adds qualified measured boxes and
 subsumes original cuboids only with the existing all-eight-corner proof. Protected
-floor evidence and the 64-camera-proxy limit remain. Known support is restricted
-to the existing explicit Plane allowlist; scene GT obstacles never enter this source.
+floor evidence and the 64-camera-proxy limit remain. Lula registers the selected
+boxes directly, together with a fixed horizontal floor at world Z = 0.
 Invalid, stale, contradictory or unqualified sources fail explicitly, with no
 GT/direct fallback. See [motion planning](motion_planning.md).
 

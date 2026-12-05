@@ -39,11 +39,13 @@ def cases(group, run_dir, artifacts):
 
 
     if group in ('all','global'):
-        for source in ('ground_truth','rgbd'):
-            name=f'global_{source}'
+        for source, open_workspace in (('ground_truth', False), ('rgbd', False), ('ground_truth', True)):
+            name='global_open' if open_workspace else f'global_{source}'
             result=run_dir/f'{name}.json'
             command=['bash',str(RUNNER),str(ROOT/'tests/isaac/test_global_planning.py'),
                 '--source',source,'--result',str(result),'--artifacts-dir',str(run_dir/name)]
+            if open_workspace:
+                command.append('--open-workspace')
             yield name,command,result
 
 

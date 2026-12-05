@@ -16,6 +16,7 @@ from robot_skill_stack.integrations.isaac.manipulation.motion.lula_global import
 )
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
+from robot_skill_stack.world.spatial_mapping import ObstacleBox
 from tests.support.global_native import sample_trajectory
 
 
@@ -42,6 +43,7 @@ class PlannerFixture:
             def remove_obstacle(self, handle):events.append(('remove',handle))
 
         class RRT:
+            _meters_per_unit = 1.
             def __init__(self, **config):
                 events.append(('rrt_config', config))
                 self._world, self._robot_description = World(), model
@@ -88,6 +90,8 @@ class PlannerFixture:
                 events.append(('trajectory',route.copy()))
                 return Trajectory()
 
+        self.sphere_positions = np.array([[0., 0., .1]])
+        fixture = self
         class Inspector:
             def update_world_view(self):pass
             def in_collision_with_obstacle(self,q):
@@ -95,12 +99,12 @@ class PlannerFixture:
                 if smoothed_collision and q[1]>.1:return True
                 return bool(collision(q)) if collision else False
             def frames_in_self_collision(self,q):return self_pairs
-            def collision_sphere_positions(self,q):return [np.zeros(3)]
+            def collision_sphere_positions(self,q):return fixture.sphere_positions
             def collision_sphere_radii(self):return [.01]
 
         class Obstacle:
-            Type=NS(CUBE='cube',SPHERE='sphere',CYLINDER='capsule')
-            Attribute=NS(SIDE_LENGTHS='dimensions',RADIUS='radius',HEIGHT='height')
+            Type=NS(CUBE='cube')
+            Attribute=NS(SIDE_LENGTHS='dimensions')
             def __init__(self,kind):self.kind,self.attributes=kind,{}
             def set_attribute(self,name,value):self.attributes[name]=value
 
@@ -112,7 +116,7 @@ class PlannerFixture:
                 rrt_config_path=str(self.urdf),end_effector_frame_name='right_gripper'))
         self.backend=NS(robot=NS(get_world_pose=lambda:(np.zeros(3),np.array([1,0,0,0]))),
             end_effector_frame='right_gripper')
-        self.snapshot=NS(obstacles=(),meters_per_unit=1.,assert_within_domains=lambda p,r:None)
+        self.boxes=()
         self.target=Pose([.5,0,.4],[1,0,0,0])
 
 
@@ -124,7 +128,7 @@ class LulaGlobalTests(unittest.TestCase):
     def plan(self, fixture):
         planner=LulaGlobalPlanner(fixture.backend,seed=17,max_iterations=500,_sdk=fixture.sdk)
         self.addCleanup(planner.close)
-        return planner,planner.plan(fixture.target,np.zeros(7),fixture.snapshot,.025,.1)
+        return planner,planner.plan(fixture.target,np.zeros(7),fixture.boxes,.025,.1)
 
     def enhanced(self, fixture):
         model = replace(load_enhanced_collision_model(),
@@ -139,7 +143,7 @@ class LulaGlobalTests(unittest.TestCase):
                 return_value=model):
             planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
             self.addCleanup(planner.close)
-            result = planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+            result = planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
         configs = [row[1] for row in fixture.events if row[0] in ('rrt_config', 'kinematics_config', 'generator_config')]
         self.assertEqual(len(configs), 3)
         for config in configs:
@@ -164,17 +168,16 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertFalse(any(row[0] == 'rrt_config' for row in fixture.events))
 
     def test_base_preflight_rejects_possible_collision_before_ik_or_search(self):
-        from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import StaticObstacle
         fixture = self.fixture(); model = self.enhanced(fixture)
-        fixture.snapshot.obstacles = (StaticObstacle('/BaseBall', 'sphere', model.base_center, radius=.01),)
+        fixture.boxes = (ObstacleBox('near_base', model.base_center, (.02,.02,.02), 10.),)
         with patch('robot_skill_stack.integrations.isaac.manipulation.motion.lula_global.load_enhanced_collision_model',
                 return_value=model):
             planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
             self.addCleanup(planner.close)
             with self.assertRaises(PlanningFailure) as caught:
-                planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+                planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
         self.assertEqual(caught.exception.code, 'base_geometry_rejected')
-        self.assertEqual(caught.exception.details['base_preflight'][0]['path'], '/BaseBall')
+        self.assertEqual(caught.exception.details['base_preflight'][-1]['id'], 'near_base')
         self.assertFalse(any(row[0] in ('ik', 'rrt_call', 'trajectory') for row in fixture.events))
 
     def test_enhanced_pair_certificate_never_excludes_finger_against_link6(self):
@@ -188,11 +191,11 @@ class LulaGlobalTests(unittest.TestCase):
                     self.addCleanup(planner.close)
                     if extra:
                         with self.assertRaises(PlanningFailure) as caught:
-                            planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+                            planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
                         self.assertEqual(caught.exception.code, 'invalid_start')
                         self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
                     else:
-                        result = planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+                        result = planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
                         self.assertEqual(result.diagnostics['certified_self_collision_exclusions'],
                             [['panda_leftfinger', 'panda_rightfinger']])
         stock = self.fixture(self_pairs=(('panda_leftfinger', 'panda_rightfinger'),))
@@ -252,7 +255,7 @@ class LulaGlobalTests(unittest.TestCase):
         self.addCleanup(planner.close)
         start = np.array([.8, -.8, .8, 0., 0., 0., 0.])
         with self.assertRaises(PlanningFailure) as caught:
-            planner.plan(fixture.target, start, fixture.snapshot, .025, .1)
+            planner.plan(fixture.target, start, fixture.boxes, .025, .1)
         self.assertEqual(caught.exception.code,'search_exhausted')
         self.assertFalse(any(row[0]=='trajectory' for row in fixture.events))
         diagnostics=planner.diagnostics
@@ -288,7 +291,7 @@ class LulaGlobalTests(unittest.TestCase):
         planner, first = self.plan(fixture)
         with patch.object(fixture.sdk.RRT, 'compute_path', side_effect=RuntimeError('native search error')):
             with self.assertRaisesRegex(RuntimeError, 'native search error'):
-                planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+                planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
         diagnostics = planner.diagnostics
         self.assertEqual(diagnostics['state'], 'failed')
         self.assertEqual(diagnostics['ik_candidates_attempted'], 1)
@@ -327,19 +330,34 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'joint_mapping_failed')
 
     def test_native_world_registration_uses_robot_base_coordinates(self):
-        fixture=self.fixture();fixture.backend.robot.get_world_pose=lambda:(np.array([1.,2.,0]),np.array([1,0,0,0]))
-        fixture.snapshot.obstacles=(NS(kind='cuboid',path='/box',dimensions=(.1,.2,.3),
-            position=(1.5,2.25,.4),orientation=(1,0,0,0)),)
-        planner,result=self.plan(fixture)
-        row=next(row for row in fixture.events if row[0]=='obstacle')
-        np.testing.assert_allclose(row[2].translation,[.5,.25,.4])
-        planner.clear()
-        self.assertTrue(any(row[0]=='remove' for row in fixture.events))
+        fixture = self.fixture()
+        fixture.sdk.RRT._meters_per_unit = .01
+        orientation = np.array([np.sqrt(.5), np.sqrt(.5), 0., 0.])
+        base = np.array([1., 2., .3])
+        fixture.backend.robot.get_world_pose = lambda: (base * 100., orientation)
+        box = ObstacleBox('mapped', (1.5, 2.25, .4), (.1, .2, .3), 10., (np.sqrt(.5), 0., 0., np.sqrt(.5)))
+        fixture.boxes = (box,)
+        self.plan(fixture)
+        floor, mapped = [row for row in fixture.events if row[0] == 'obstacle']
+        inverse = quat_matrix(orientation).T
+        np.testing.assert_allclose(floor[1].attributes['dimensions'], (50., 50., 50.))
+        np.testing.assert_allclose(floor[2].translation, inverse @ [0., 0., -25.3])
+        np.testing.assert_allclose(floor[2].rotation, inverse)
+        np.testing.assert_allclose(mapped[1].attributes['dimensions'], box.dimensions)
+        np.testing.assert_allclose(mapped[2].translation, inverse @ (box.center - base))
+        np.testing.assert_allclose(mapped[2].rotation, inverse @ quat_matrix(box.orientation))
+
+    def test_sphere_leaving_slab_coverage_is_rejected_before_search(self):
+        for center in ([24.995, 0., .1], [0., 0., -49.995]):
+            fixture = self.fixture()
+            fixture.sphere_positions = np.array([center])
+            with self.assertRaisesRegex(PlanningFailure, 'finite floor domain'):
+                self.plan(fixture)
+            self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
 
     def test_cleanup_failure_still_attempts_every_registration_and_closes(self):
         fixture=self.fixture()
-        fixture.snapshot.obstacles=tuple(NS(kind='cuboid',path='/box'+str(index),dimensions=(.1,.2,.3),
-            position=(1.5+index,2.25,.4),orientation=(1,0,0,0)) for index in range(2))
+        fixture.boxes=tuple(ObstacleBox(str(index), (1.5+index,2.25,.4), (.1,.2,.3), 10.) for index in range(2))
         planner,result=self.plan(fixture)
         removals=[]
         def broken_remove(handle):
@@ -347,12 +365,12 @@ class LulaGlobalTests(unittest.TestCase):
             if len(removals)==1:raise RuntimeError('one registration cleanup failed')
         planner._planner._world.remove_obstacle=broken_remove
         with self.assertRaisesRegex(RuntimeError,'cleanup failed'):planner.close()
-        self.assertEqual(len(removals),2)
+        self.assertEqual(len(removals),3)
         self.assertIsNone(planner._planner)
         self.assertEqual(planner._handles,[])
         with self.assertRaises(PlanningFailure):_ = planner.joint_names
         with self.assertRaises(PlanningFailure) as caught:
-            planner.plan(fixture.target, np.zeros(7), fixture.snapshot, .025, .1)
+            planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
         self.assertEqual(caught.exception.code, 'planner_closed')
         self.assertEqual(caught.exception.details['ik_candidates_attempted'], 0)
 
@@ -371,8 +389,7 @@ class LulaGlobalTests(unittest.TestCase):
                     elif source == 'target':
                         fixture.target.orientation = orientation
                     else:
-                        fixture.snapshot.obstacles = (NS(kind='cuboid', path='/box', dimensions=(.1, .2, .3),
-                            position=(1.5, 2.25, .4), orientation=orientation),)
+                        fixture.boxes = (ObstacleBox('box', (1.5, 2.25, .4), (.1,.2,.3), 10., orientation),)
                     with self.assertRaisesRegex(ValueError, 'finite nonzero wxyz'):
                         self.plan(fixture)
                     self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))

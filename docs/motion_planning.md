@@ -48,7 +48,10 @@ pass the existing qualification rules. Unsupported hidden bounds are refused.
 
 Every original selected cuboid must be retained or proven contained by all eight
 corners in a qualified box. Floor cuboids are protected. The combined camera
-world must remain within 64 proxies, plus separately allowlisted known support.
+world must remain within 64 mapped boxes. Lula adds a 50 m floor cube centered
+below the robot base, with its top at world Z = 0. Moving-link collision spheres
+must stay inside its lateral and lower bounds. The mounted base can touch the
+floor. Mapped floor voxels receive the same base-clearance check as other boxes.
 This preserves the selected occupied union; bounded extraction may still omit
 other observed occupied detail and reports that limitation.
 
@@ -83,10 +86,12 @@ RRT detours and actual motion. This is not general scene reliability:
 - Mapping throughput and freshness headroom remain limited.
 - Later observations in a persistent session may refuse a return movement.
 
-Earlier native GT results used exact colliders. Representative native validation
-of voxel-based GT planning is scheduled after Phase 2. The native acceptance
-harness can veto execution using an independent sampled cooked-geometry check.
-No sampled result certifies continuous swept safety, arbitrary obstacles or payloads.
+In the native GT detour and open-workspace runs, conservative voxelization of
+the Z = 0 support produced a selected cuboid spanning Z = −10 to +10 mm. The
+mounted base cleared the analytic floor, but the enclosing sphere overlapped
+this mapped cuboid. Both requests stopped before RRT or arm commands. The
+reconstructed RGB-D detour passed the independent sampled physical veto and
+reached the goal within 1.29 mm. See [native validation](validation.md).
 
 Run the sequential native checks with
 `./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global`.

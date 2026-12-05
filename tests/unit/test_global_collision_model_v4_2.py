@@ -13,9 +13,7 @@ import numpy as np
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import (
     FINGER_FRAMES, FINGER_NAMES, MODEL_DIRECTORY, MODEL_NAME, load_enhanced_collision_model,
 )
-from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import (
-    StaticObstacle, StaticWorldSnapshot, obstacle_from_primitive,
-)
+from robot_skill_stack.world.spatial_mapping import ObstacleBox
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 
 
@@ -27,9 +25,6 @@ class CollisionModelTests(unittest.TestCase):
         names = (FINGER_NAMES[1], 'panda_joint1', FINGER_NAMES[0])
         q = np.array([positions[1], .5, positions[0]])
         return NS(dof_names=names, get_joint_positions=lambda: q.copy())
-
-    def snapshot(self, *obstacles, domains=()):
-        return StaticWorldSnapshot(obstacles, 0., 1., '/Franka', plane_domains=domains)
 
     def test_project_model_loads_hash_and_finite_contract_without_sdk(self):
         self.assertEqual(self.model.finger_range_m, (.001, .005))
@@ -145,52 +140,37 @@ class CollisionModelTests(unittest.TestCase):
 
     def test_finite_cuboid_check_uses_rotated_box_not_world_aabb(self):
         model = replace(self.model, base_center=(2., 0., 0.), base_radius=.1)
-        axis_aligned = StaticObstacle('/Box', 'cuboid', (0, 0, 0), dimensions=(.2, 4., .2))
-        model.preflight_base(self.snapshot(axis_aligned), np.zeros(3), np.eye(3))
+        axis_aligned = ObstacleBox('box', (0, 0, 0), (.2, 4., .2), 10.)
+        model.preflight_base((axis_aligned,), np.zeros(3), np.eye(3))
         turned = replace(axis_aligned, orientation=(np.sqrt(.5), 0., 0., np.sqrt(.5)))
         with self.assertRaises(PlanningFailure) as caught:
-            model.preflight_base(self.snapshot(turned), np.zeros(3), np.eye(3))
+            model.preflight_base((turned,), np.zeros(3), np.eye(3))
         self.assertEqual(caught.exception.code, 'base_geometry_rejected')
         self.assertTrue(caught.exception.details['conservative_rejection'])
         self.assertFalse(caught.exception.details['physical_collision_proven'])
 
     def test_world_base_transform_and_sphere_radius_both_contribute(self):
         model = replace(self.model, base_center=(1., 0., 0.), base_radius=.2)
-        obstacle = StaticObstacle('/Ball', 'sphere', (3., 1.25, 0.), radius=.1)
+        obstacle = ObstacleBox('box', (3., 1.25, 0.), (.2,.2,.2), 10.)
         rotation = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
         with self.assertRaises(PlanningFailure):
-            model.preflight_base(self.snapshot(obstacle), [3., 0., 0.], rotation)
-        obstacle = replace(obstacle, position=(3., 1.4, 0.))
-        result = model.preflight_base(self.snapshot(obstacle), [3., 0., 0.], rotation)
-        self.assertAlmostEqual(result['checks'][0]['clearance_lower_bound_m'], .1)
-
-    def test_capsule_check_includes_spine_endcaps_and_orientation(self):
-        model = replace(self.model, base_center=(1.1, 0., 0.), base_radius=.1)
-        capsule = StaticObstacle('/Capsule', 'capsule', (0, 0, 0),
-            orientation=(np.sqrt(.5), 0., np.sqrt(.5), 0.), radius=.1, height=2.)
-        with self.assertRaises(PlanningFailure):
-            model.preflight_base(self.snapshot(capsule), np.zeros(3), np.eye(3))
-        capsule = replace(capsule, position=(0., 0., 1.))
-        model.preflight_base(self.snapshot(capsule), np.zeros(3), np.eye(3))
+            model.preflight_base((obstacle,), [3., 0., 0.], rotation)
+        obstacle = replace(obstacle, center=(3., 1.4, 0.))
+        result = model.preflight_base((obstacle,), [3., 0., 0.], rotation)
+        self.assertAlmostEqual(result['checks'][-1]['clearance_lower_bound_m'], .1)
 
     def test_mounted_plane_uses_full_cooked_aabb_not_oversized_ball(self):
         corners = tuple(itertools.product((-.5, .5), (-.5, .5), (0., 1.)))
         model = replace(self.model, base_center=(0., 0., .5), base_radius=1., base_corners=corners)
-        slab, domain = obstacle_from_primitive('/Ground', 'Plane', np.eye(4))
-        result = model.preflight_base(self.snapshot(slab, domains=(domain,)), np.zeros(3), np.eye(3))
+        result = model.preflight_base((), np.zeros(3), np.eye(3))
         self.assertEqual(result['checks'][0]['clearance_lower_bound_m'], 0.)
-        with self.assertRaises(PlanningFailure):
-            model.preflight_base(self.snapshot(slab, domains=(domain,)), [0., 0., -1e-9], np.eye(3))
-        with self.assertRaises(PlanningFailure):
-            model.preflight_base(self.snapshot(slab, domains=(domain,)), [26., 0., 0.], np.eye(3))
-
-    def test_plane_bypass_requires_matching_certified_slab_and_domain(self):
-        slab, domain = obstacle_from_primitive('/Ground', 'Plane', np.eye(4))
-        for snapshot in (self.snapshot(slab), self.snapshot(replace(slab, position=(0., 0., -20.)), domains=(domain,)),
-                self.snapshot(slab, domains=(domain, domain))):
-            with self.assertRaises(PlanningFailure) as caught:
-                self.model.preflight_base(snapshot, np.zeros(3), np.eye(3))
-            self.assertEqual(caught.exception.code, 'unsupported_geometry')
+        with self.assertRaises(PlanningFailure) as caught:
+            model.preflight_base((), [0., 0., -1e-9], np.eye(3))
+        self.assertEqual(caught.exception.code, 'base_geometry_rejected')
+        low_box = ObstacleBox('observed_floor', (0.,0.,-.005), (.1,.1,.01), 10.)
+        with self.assertRaises(PlanningFailure) as caught:
+            model.preflight_base((low_box,), np.zeros(3), np.eye(3))
+        self.assertEqual(caught.exception.details['base_preflight'][-1]['id'], low_box.id)
 
 
 if __name__ == '__main__':

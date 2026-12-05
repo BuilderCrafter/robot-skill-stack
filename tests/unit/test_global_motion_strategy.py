@@ -78,7 +78,8 @@ class Planner:
         self.diagnostics = {"rrt_seconds": .01}
         self.trajectory = SimpleNamespace(get_joint_targets=lambda t: (np.full(7, .1*t), np.full(7, .1)))
 
-    def plan(self, target, start, snapshot, **kwargs):
+    def plan(self, target, start, boxes, **kwargs):
+        self.boxes = boxes
         self.calls.append((target, start.copy(), kwargs))
         if self.error:
             raise self.error
@@ -97,17 +98,19 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.backend, self.planner = Backend(), Planner()
         self.factory_calls = []
-        self.snapshot_calls = 0
+        self.source_calls = 0
         def factory(backend, **kwargs):
             self.factory_calls.append(kwargs)
             return self.planner
-        self.source = SimpleNamespace(settings=SimpleNamespace(source='ground_truth', obstacle_representation='occupied'),
-            snapshot=lambda: SimpleNamespace(timestamp=1.))
-        def snapshot(backend, source):
-            self.snapshot_calls += 1
-            return SimpleNamespace(meters_per_unit=1.), source.snapshot()
-        self.strategy = GlobalRrtStrategy(self.backend, planner_factory=factory, mapping_source_provider=lambda: self.source,
-            world_capture=snapshot, action_factory=lambda **kwargs: SimpleNamespace(**kwargs))
+        from robot_skill_stack.world.spatial_mapping import SpatialMappingConfig
+        view = SimpleNamespace(timestamp=1., evaluated_at=1., evidence_ttl=1., generation=0,
+                               health={'fresh': True}, obstacles=SimpleNamespace(boxes=()))
+        self.source = SimpleNamespace(settings=SpatialMappingConfig(enabled=True), generation=0, snapshot=lambda: view)
+        def resolve():
+            self.source_calls += 1
+            return self.source
+        self.strategy = GlobalRrtStrategy(self.backend, planner_factory=factory, mapping_source_provider=resolve,
+            action_factory=lambda **kwargs: SimpleNamespace(**kwargs))
         self.target = Pose([.1, 0, 0], [1., 0, 0, 0])
 
     def enhanced(self):
@@ -131,7 +134,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.backend.robot.q[0] = .04
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details['failure_code'], 'unsupported_gripper_configuration')
-        self.assertEqual(self.snapshot_calls, 0)
+        self.assertEqual(self.source_calls, 0)
         self.assertEqual(self.factory_calls, [])
         self.assertEqual(self.backend.robot.actions, [])
 
@@ -198,7 +201,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details['failure_code'], 'unsupported_gripper_configuration')
         self.assertEqual(self.backend.robot.actions, [])
-        self.assertEqual(self.snapshot_calls, 0)
+        self.assertEqual(self.source_calls, 0)
 
     async def test_trajectory_is_sampled_only_for_physics_feedback_and_preserves_gripper(self):
         start = self.backend.world.current_time
@@ -211,7 +214,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.planner.trajectory.get_joint_targets = sample
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok, result.message)
-        self.assertEqual(self.snapshot_calls, 1)
+        self.assertEqual(self.source_calls, 1)
         self.assertEqual(self.factory_calls, [dict(seed=123456, max_iterations=10000)])
         self.assertTrue(self.planner.closed)
         self.assertTrue(result.details["final_hold"])
@@ -237,7 +240,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             result = await self.strategy.move_to_pose_async(pose)
             self.assertFalse(result.ok)
             self.assertEqual(result.details["failure_code"], "invalid_target")
-        self.assertEqual(self.snapshot_calls, 0)
+        self.assertEqual(self.source_calls, 0)
         self.assertEqual(self.backend.robot.actions, [])
 
     async def test_payload_or_uncertain_grasp_rejected_without_planning(self):
@@ -260,12 +263,10 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.planner.closed)
         self.assertEqual(self.backend.robot.actions, [])
 
-    async def test_snapshot_failure_is_explicit_without_fallback(self):
-        def unsupported(backend, source):
-            raise ValueError("invalid mapped geometry")
-        self.strategy._world_capture = unsupported
+    async def test_missing_mapping_service_fails_without_commands(self):
+        self.source = None
         result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details["failure_code"], "unsupported_geometry")
+        self.assertEqual(result.details["failure_code"], "planning_source_unavailable")
         self.assertEqual(self.backend.robot.actions, [])
 
     async def test_cancellation_propagates_and_holds_last_arm_target(self):

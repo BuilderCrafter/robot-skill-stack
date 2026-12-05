@@ -25,6 +25,12 @@ spatial mapping for both ground truth and RGB-D. Reconstructed RGB-D planning
 remains experimental and opt-in.
 The optional reactive avoidance strategy is retired.
 
+For global planning, the physical floor is static and horizontal at world Z = 0
+beneath the mounted robot. Spatial mapping supplies every environmental obstacle.
+Its workspace bounds define coverage. Voxelization, cuboid approximation and
+bounded obstacle selection are accepted limitations. Generalized mapping stays
+independent of Isaac, USD and Lula.
+
 ## Simplicity and scope
 
 Follow [the refactoring guidelines](docs/refactoring-guidelines.md). Each module

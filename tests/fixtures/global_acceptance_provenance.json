@@ -122,11 +122,6 @@
       "name": "robot_parts_from_capture",
       "sha256": "eac5bfaeddb6bf113e82e16c214921084e5f35ada15f8835d2fefb25bfbfd187"
     },
-    "global_physical.py:physical_obstacles_from_static": {
-      "source": "scripts/evaluate_global_rgbd_v5.py",
-      "name": "physical_obstacles_from_static",
-      "sha256": "15eda57037a3241edb391c95fa000665fc3af4c7a5b489bb029d591059e768ab"
-    },
     "global_physical.py:densify_joint_route": {
       "source": "scripts/evaluate_global_rgbd_v5.py",
       "name": "densify_joint_route",

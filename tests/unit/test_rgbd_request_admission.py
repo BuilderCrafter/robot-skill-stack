@@ -8,11 +8,10 @@ from unittest.mock import patch
 from robot_skill_stack.common.types import Pose
 from robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt import GlobalRrtStrategy
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
-from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_mapping_world
+from robot_skill_stack.world.spatial_mapping.frozen import select_mapping_publication
 from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.spatial_mapping.reconstruction import InferredGeometry
 from tests.unit import test_frozen_rgbd_world as frozen_tests
-from tests.unit.test_global_frozen_rgbd_v5 import support
 from tests.unit.test_global_motion_strategy import Backend,Planner
 from tests.unit.test_rgbd_reconstruction import model
 
@@ -26,18 +25,18 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.planner=Planner();self.planner.diagnostics['sdk_configuration_sha256']={
             'robot_description_path':load_enhanced_collision_model().descriptor_sha256}
         self.factories=[];self.captures=[]
-        floor = patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
-                      return_value=support())
-        floor.start()
-        self.addCleanup(floor.stop)
-        def capture(backend,source):
+        def select(source):
             self.assertFalse(self.backend.robot.actions)
-            self.captures.append((backend.updates, source))
-            return capture_mapping_world(backend,source)
+            self.captures.append((self.backend.updates, source))
+            return select_mapping_publication(source)
+        selector = patch('robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt.select_mapping_publication',
+                         side_effect=select)
+        self.selection = selector.start()
+        self.addCleanup(selector.stop)
         def factory(*a,**k):self.factories.append(True);return self.planner
         self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',
             mapping_source_provider=lambda:self.current,
-            world_capture=capture,planner_factory=factory,action_factory=lambda **k:NS(**k),
+            planner_factory=factory,action_factory=lambda **k:NS(**k),
             clock=lambda:self.fixture.clock[0])
         self.addCleanup(self.strategy.close)
         self.target=Pose([.1,0,0],[1.,0,0,0])
@@ -74,7 +73,6 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.details['mapping_source_admission']['selected_identity'],
                          (frozen.generation, frozen.revision, frozen.timestamp))
         self.assertEqual(self.captures, [(1, self.source)])
-        self.assertEqual(result.details['planning_source_captures'],1)
         self.assertTrue(self.backend.robot.actions)
 
     async def test_stale_current_source_accepts_new_original_timestamp_without_mutating_old_view(self):
@@ -156,18 +154,21 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.source.health['published'],3)
 
     async def test_selected_publication_expiring_during_capture_is_not_retried(self):
-        original=self.strategy._world_capture
-        def expired(*a,**k):self.fixture.clock[0]+=1.1;return original(*a,**k)
-        self.strategy._world_capture=expired
+        original = self.selection.side_effect
+        def expire(source):
+            self.fixture.clock[0] += 1.1
+            return original(source)
+        self.selection.side_effect = expire
         await self.failed('planning_source_stale')
         self.assertEqual(len(self.captures),1)
 
-    async def test_service_or_identity_substitution_cannot_cross_admission(self):
-        original=self.strategy._world_capture
-        def mismatch(*a,**k):
-            snapshot,frozen=original(*a,**k)
-            return snapshot,NS(generation=frozen.generation,revision=frozen.revision+1,timestamp=frozen.timestamp)
-        self.strategy._world_capture=mismatch
+    async def test_publication_replaced_before_final_selection_is_refused(self):
+        original = self.selection.side_effect
+        def newer(source):
+            self.fixture.clock[0] += .1
+            self.publish()
+            return original(source)
+        self.selection.side_effect = newer
         await self.failed('planning_source_changed')
         self.assertEqual(len(self.captures),1)
 
@@ -209,9 +210,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
         frozen=self.strategy.last_plan_trace['mapping']
-        snapshot=self.strategy.last_plan_trace['snapshot']
-        self.assertEqual([o.path for o in snapshot.obstacles[1:]],
-                         ['/__mapping__/'+box.id for box in frozen.obstacles.boxes])
+        self.assertEqual(self.planner.boxes, frozen.obstacles.boxes)
         self.assertEqual(len(self.captures),1)
 
     async def test_fingers_changed_during_admission_reject_before_capture(self):
