@@ -1,56 +1,67 @@
 # Robot Skill Stack
 
-An Isaac Sim thesis prototype for the Franka Panda. It discovers tabletop objects from depth, tracks
-them through manipulation, and executes MoveToPose, Home, Pick and Place as asynchronous skills or
-behavior trees. The default motion controller is direct RMPflow. For empty-gripper motion in a
-static scene, Lula RRT can plan a detour around obstacles supplied by spatial mapping.
+Robot Skill Stack is a master's thesis robotics research prototype for the Franka Panda in Isaac
+Sim. It studies how a simulated arm can identify tabletop objects, track them through a grasp and
+place, and use measured obstacles to plan free-space motion.
+
+## How the application works
+
+| Subsystem | Role |
+|---|---|
+| Semantic perception | Ground truth, single-camera V1 RGB-D, or calibrated multiview perception publishes object observations. The persistent WorldModel tracks IDs, poses, geometry, visibility and held state for the skills and GUI. |
+| Spatial mapping | An independently selected ground-truth or RGB-D source builds an occupancy grid. RGB-D robot self-filtering removes returns from the arm using link poses matched to each exposure. Occupied cells yield obstacle boxes for global planning. Experimental RGB-D reconstruction can also infer boxes when the observed surfaces support their bounds. |
+| Manipulation | The GUI and behavior trees call the same asynchronous MoveToPose, Home, Pick and Place skills. The Franka backend uses direct RMPflow by default, including for Pick and Place. Optional global Lula RRT uses a frozen set of mapped obstacles for empty-gripper, free-space moves in a static scene. |
 
 ## Run on the university workstation
 
-Use the existing **Isaac Sim 5.1.0-rc.19** installation with its Python 3.11. Run commands from the
+Use the existing Isaac Sim **5.1.0-rc.19** installation and its Python 3.11. Run commands from the
 repository root. The launchers default to `/home/etfrobotics/isaacsim`. For another installation,
-first set `export ISAAC_SIM=/absolute/path/to/isaacsim`.
-
-A fresh checkout needs the pinned NumPy 1.26.4 and py_trees 2.6.0 in the repository-local `.deps`
-directory. Install them once with the Isaac interpreter.
+run `export ISAAC_SIM=/absolute/path/to/isaacsim` with its actual path. Install NumPy 1.26.4 and
+py_trees 2.6.0 in the repository-local `.deps` directory once, then launch the GUI. [Dependency pins](requirements.txt)
 
 ```bash
 ./run_isaac_python.sh -m pip install --target .deps -r requirements.txt
 ./run_isaac_sim.sh
 ```
 
-With dependencies already installed, run just `./run_isaac_sim.sh`. The launcher puts `.deps` first,
-imports NumPy before Kit starts, and opens the full GUI with the project extension enabled and ROS
-bridge startup disabled.
+For later sessions, run `./run_isaac_sim.sh`. It puts `.deps` first on the Python path, imports
+NumPy before Kit starts, and enables the Robot Skill Stack extension. Open a stage, select its
+**Scene Profile** in the panel and press **Initialize Runtime**. Restart Isaac before switching a
+ready runtime to a different profile.
 
-1. Open [the playground scene](scenes/playground.usd) in Isaac. In **Robot Skill Stack → Scene
-   Profile**, select [the playground profile](config/scenes/playground.toml) and press **Initialize
-   Runtime**.
-2. Wait for a visible cube, select its object ID and press **Pick**. Press **Home** to move while
-   carrying it.
-3. Enter a free **Target XYZ** in world meters for the **center of the cube**. Press **Place**, then
-   **Home**.
+| Demonstration | Stage and **Scene Profile** | What to try |
+|---|---|---|
+| Playground | [Stage](scenes/playground.usd) · [Profile](config/scenes/playground.toml) | Select the visible cube, press **Pick**, then **Home**. Enter a free **Target XYZ** for the cube's center in world meters, press **Place**, then **Home**. |
+| Multiview perception | [Stage](scenes/multiview_perception_final.usda) · [Profile](config/scenes/multiview_perception_final.toml) | Inspect the tracked IDs and measured shapes of two boxes and two spheres seen by the two cameras. |
 
-For the two-camera perception demonstration, restart Isaac with
-[the four-object scene](scenes/multiview_perception_final.usda) and
-[its matching profile](config/scenes/multiview_perception_final.toml). The current native check
-measures accurate geometry and still fails continuous visibility during arm motion.
+## Validation
 
-## How the parts fit
+Architecture and syntax checks passed, all **316 SDK-free tests passed**, and **six of seven native
+acceptance scenarios passed**. Live multiview perception failed continuous visibility on the
+validation VM. Processing throughput allowed observations to go stale between publications. Final
+university workstation validation and GUI polish remain outstanding. [Measured results and limitations](docs/validation.md)
 
-| Path | Purpose |
-|---|---|
-| GUI or behavior tree → runtime → skill → Franka backend | Admits one command and executes it through the selected motion strategy. |
-| Cameras or ground truth → semantic observations → WorldModel | Supplies persistent IDs, measured poses and primitive geometry to skills and the GUI. |
-| Cameras or ground truth → spatial mapping → global planner | Supplies a frozen set of obstacle boxes. Camera-derived box reconstruction is experimental. |
-
-## Validation and technical guides
+Run the SDK-free checks with host Python 3.11 or 3.12 and the pinned dependencies. Include SciPy for
+the independent physical-reference tests. On the workstation, the same `--unit-only` command works
+with `./run_isaac_python.sh` in place of `python3`.
 
 ```bash
-./run_isaac_python.sh scripts/run_all_regressions.py --unit-only
-./run_isaac_python.sh scripts/run_all_regressions.py --group manipulation --artifacts-dir outputs/manipulation
+python3 scripts/run_all_regressions.py --unit-only
 ```
 
+Choose one native group, or use the last command to run the complete suite. Native cases run one
+Isaac process at a time. Each command retains logs and results in a fresh output directory.
+
+```bash
+./run_isaac_python.sh scripts/run_all_regressions.py --group perception --artifacts-dir outputs/perception
+./run_isaac_python.sh scripts/run_all_regressions.py --group manipulation --artifacts-dir outputs/manipulation
+./run_isaac_python.sh scripts/run_all_regressions.py --group spatial_mapping --artifacts-dir outputs/mapping
+./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
+./run_isaac_python.sh scripts/run_all_regressions.py --group all --artifacts-dir outputs/validation
+```
+
+## Technical guides
+
 - [Architecture and runtime ownership](docs/architecture.md) · [Scene configuration](docs/configuration.md) · [GUI controls](docs/gui.md)
-- [Semantic perception](docs/perception.md) · [Spatial mapping](docs/spatial_mapping.md) · [Motion planning](docs/motion_planning.md) · [Manipulation skills](docs/manipulation.md)
-- [Acceptance commands and measured status](docs/validation.md) · [Research reports and evidence](docs/history.md)
+- [Semantic perception](docs/perception.md) · [Spatial mapping](docs/spatial_mapping.md) · [Manipulation skills](docs/manipulation.md) · [Motion planning](docs/motion_planning.md)
+- [Historical research reports and evidence](docs/history.md)

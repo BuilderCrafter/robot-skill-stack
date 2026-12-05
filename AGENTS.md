@@ -1,135 +1,60 @@
-# Robot Skill Stack — Agent Instructions
+# Robot Skill Stack — Development guidelines
 
-## Project identity and priorities
+Develop for the master's thesis demonstration of the Franka Panda in Isaac Sim. The remaining work
+is final feature completion, bug fixes and validation on the university workstation. Keep each
+change tied to a supported scenario or a reproducible failure.
 
-Robot Skill Stack is a master's thesis prototype and experimental research
-application. Treat it as a scientific Python project for a controlled university
-demonstration in Isaac Sim. No real-robot deployment is in scope.
+## Architecture and experimental assumptions
 
-Prioritize, in order:
+- **Semantic observations.** Keep V1 and multiview as separate, interchangeable algorithms that
+  publish the same observation contract. Ground truth can also provide observations. The persistent
+  WorldModel owns object identity, visibility and held state and supplies them to skills and the GUI.
+  Select the semantic source and spatial-mapping source independently in the scene profile.
+- **Spatial mapping.** Spatial mapping is the sole source of environmental obstacle boxes for
+  global planning. The grid bounds limit coverage. Voxelization, approximate boxes and bounded
+  obstacle selection limit the detail a planner receives. Preserve original exposure timestamps,
+  simulation generations and evidence expiry. Require measured support for inferred geometry.
+- **Robot self-filtering.** Treat robot meshes, scale, link structure and mesh-to-body transforms
+  as fixed for a runtime session. Reinitialize after editing geometry. Link poses change with
+  motion. The Isaac adapter samples them after physics steps and matches the pose to each camera
+  exposure. Keep generalized numerical mapping and filtering independent of Isaac APIs, Franka
+  geometry and Franka joint names. Compatible robots can supply their own meshes and poses.
+- **Manipulation and motion.** The GUI and behavior trees call skills through the same asynchronous
+  runtime. The Isaac integration owns the Franka backend, articulation, camera lifecycle and Lula
+  resources. Use direct RMPflow for Pick and Place. Global motion is limited to empty-gripper,
+  free-space moves in a static scene. The planner represents the fixed horizontal physical floor
+  at world Z = 0 and checks the mounted base against mapped obstacles. Use only the project-owned
+  Franka collision model. Each measured finger position and each available native finger target
+  must stay within 1–5 mm per finger.
 
-1. Readability and comprehensibility for the thesis author.
-2. Simplicity and minimal code.
-3. Correct implementation of the intended algorithms.
-4. Reproducible experimental results.
-5. Essential testing and failure detection.
-6. Additional robustness only where a concrete need justifies it.
+## Making changes
 
-We accept narrower input support, simpler recovery and explicit exceptions in
-unsupported conditions. Do not impose production-grade robustness or generality.
+Read the affected entry point and its callers. Prefer small, readable implementations using the
+existing data types, ordinary Python and NumPy. Keep coordinate frames, units and timing explicit.
+Keep generalized numerical algorithms and skill logic SDK-free. Add abstractions, instrumentation
+or research tools only when a specific experiment or failure needs them.
 
-The implemented stack includes MoveToPose/Home/Pick/Place, async runtime and BTs,
-RGB-D perception, occupancy mapping, robot filtering, direct RMPflow and Lula RRT.
-Direct motion is the default. Global planning uses obstacle boxes from enabled
-spatial mapping for both ground truth and RGB-D. Reconstructed RGB-D planning
-remains experimental and opt-in.
+Preserve source admission, collision checks, cancellation and controller ownership before further
+motion commands. Keep RGB-D input independent of ground-truth evaluation. Report missing evidence
+and rejected requests as such. Preserve meaningful acceptance criteria when investigating failures.
 
-For global planning, the physical floor is static and horizontal at world Z = 0
-beneath the mounted robot. Every global request uses the project-owned Franka
-collision description. Each measured finger position and each available native
-finger target must stay within 1–5 mm. Use direct motion for Pick and Place.
-Spatial mapping supplies every environmental obstacle.
-Its workspace bounds define coverage. Voxelization, cuboid approximation and
-bounded obstacle selection are accepted limitations. Generalized mapping stays
-independent of Isaac, USD and Lula.
+Use the existing Isaac Sim 5.1.0-rc.19, Python 3.11, pinned dependencies and repository launchers.
+Keep the SDK and machine configuration intact. Use the scene's declared camera, ray, voxel and
+freshness budgets. Run one Isaac instance at a time. [Workstation setup and launch](README.md) ·
+[Scene profiles and budgets](docs/configuration.md)
 
-The robot self-filter treats meshes, scale, link structure and mesh-to-body
-transforms as fixed for a runtime session. Reinitialize after editing the robot
-model. Rigid-body poses are sampled after each physics step.
+## Validation, evidence and Git
 
-## Simplicity and scope
-
-For a module cleanup, read its code and actual callers first. Each module requires
-a separate user-authorized task. Keep changes scoped, run proportionate checks,
-commit for review and stop before starting another module.
-
-When simplifying, actually remove code: dead functionality, compatibility layers,
-low-value wrappers, duplicate representations, excess state and obsolete tracing.
-Keep mathematical algorithms visible. Do not relocate complexity or replace each
-deleted helper with a new abstraction. A substantial line-count increase is a
-warning sign; explain a compelling benefit or reconsider the approach.
-
-Question each defensive check. Remove redundant validation, required-interface
-`getattr`/`hasattr` fallbacks, impossible-state guards and elaborate exception
-translation when they serve no intended scenario. Natural exceptions and useful
-tracebacks are acceptable. Do not build recovery machinery for hypothetical cases.
-
-Use ordinary parameter/return annotations, existing classes, simple collections
-and practical NumPy types. Some dynamic typing is fine. Avoid collections of
-`TypedDict`s, one-use protocols, complex generics and typing-only abstraction
-layers. Strict Pyright compliance is not a cleanup goal. Optional development
-tooling can be considered in a later task; do not import the unsuccessful
-cleanup's checker configuration, dependencies or typing infrastructure.
-
-Choose names that explain the algorithm. Document coordinate conventions, units
-and non-obvious decisions where they matter.
-
-Remove diagnostics and their tests when they no longer help explain an active
-experiment, failure or result. An old test asserting a field is not a reason to
-retain it. Keep representative mathematical, manipulation/planning, camera/mapping,
-lifecycle and known-regression tests. Test totals are not quality targets.
-
-Do not create documentation reports for ordinary refactoring, cleanup, bug fixes
-or test maintenance. Summarize those changes and checks in the final response;
-update existing technical documentation when behavior or usage changes. Preserve
-substantial experimental findings in an existing research document where possible.
-
-## Essential experimental correctness
-
-Keep protections that prevent a concrete invalid result or unintended motion in
-our supported setup. In particular:
-
-- Use the correct coordinate conventions, units and robot-joint indices.
-- Reject observations from the wrong exposure time or simulation generation;
-  retain the provenance needed to interpret the experiment.
-- Reject clearly invalid or colliding trajectories, and honor cancellation,
-  controller ownership and invalidation before further motion commands.
-- Keep RGB-D planning inputs distinct from GT evaluation. Do not silently swap
-  sources, fabricate FREE evidence, guess unsupported geometry or bypass a real
-  collision/source rejection to obtain a successful run.
-
-These principles do not require preserving every existing related check. Evaluate
-checks individually against the intended experiment. Unsupported inputs may fail
-with ordinary exceptions. Report failed experiments honestly; sampled checks and
-zero reported contacts do not establish continuous or real-robot safety.
-
-Use the existing GUI/BT → RobotRuntime → skills → ManipulationBackend →
-MotionStrategy organization as context. Keep Isaac calls in the integration and
-bootstrap code, with SDK-free numerical worker computation. Simplify interfaces
-with their actual callers; do not add workers, planners or services speculatively.
-
-## Supported environment
-
-Support the demonstrated university setup, not arbitrary robots or deployments:
-
-- Isaac Sim 5.1.0-rc.19, Python 3.11, NumPy 1.26.4 and py_trees 2.6.0.
-- Existing `.deps` workflow, launch scripts, USD scenes, GUI and workstation use.
-- Existing two 640×480 cameras, acquisition rates, 1,024 shared mapping rays,
-  10 mm nominal voxels and declared experimental resource budgets.
-
-Do not reinstall or modify the SDK, alter global SSH/Docker/network configuration,
-introduce cloud-specific dependencies or increase hardware requirements. Use
-existing environment paths for cloud differences. Never add the unsupported
-`--no-ros-env` flag. Run at most one Isaac instance, with bounded experiments.
-
-## Proportionate validation and Git
-
-Documentation-only work needs review and `git diff --check`, with no runtime tests.
-For code, choose checks by impact: small static/focused checks for naming or typing,
-algorithm tests for local mathematics, focused integration for shared runtime, and
-an appropriate native Isaac regression for actual motion changes. A full suite is
-a deliberate milestone, not a default after every edit. Do not launch broad native
-matrices automatically. Rerun the relevant failed test instead of the whole suite.
-Historical validation documents describe available tools and past results, not
-mandatory gates or test-count requirements for every cleanup.
-
-Inspect branch ancestry, worktrees and actual callers before edits; preserve user
-changes. Commit small, understandable changes within the authorized scope. Do not
-reset/clean away work, delete branches, rewrite history, merge main or publish
-without authorization. Preserve `feature/rgbd-rrt-autonomous` as the historical
-research archive. Do not copy, cherry-pick or merge anything from
-`refactor/post-integration-cleanup` into this fresh cleanup branch; the user handles
-that old branch separately.
-
-Reference `docs/architecture.md`, `docs/configuration.md`, `docs/motion_planning.md`,
-`docs/spatial_mapping.md` and `docs/validation.md` for implementation context.
+- Match checks to the change. Review documentation links and commands and run `git diff --check`
+  for documentation edits. Use focused unit tests for numerical changes and the relevant native
+  group for simulator lifecycle or motion changes. Reserve the full suite for integration milestones.
+- Inspect scenario JSON and logs as well as process exits. Report failures, source freshness and
+  the limits of sampled evidence. Zero reported contacts alone cannot establish continuous safety.
+  [Acceptance commands and results](docs/validation.md)
+- Update the existing technical guide when behavior or usage changes. Preserve significant
+  experimental findings with the tested revision, conditions and artifact location. Use the
+  existing research history for durable evidence and the change summary for routine work.
+  [Architecture](docs/architecture.md) · [Research history](docs/history.md)
+- Inspect the working tree and preserve user changes. Keep commits scoped to the task. Preserve
+  historical research branches and tags. Publishing, merging, deleting branches or rewriting
+  history requires explicit user approval.
