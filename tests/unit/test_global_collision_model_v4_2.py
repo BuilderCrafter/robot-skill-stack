@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import (
-    FINGER_FRAMES, FINGER_NAMES, MODEL_DIRECTORY, MODEL_NAME, load_enhanced_collision_model,
+    FINGER_FRAMES, FINGER_NAMES, MODEL_DIRECTORY, MODEL_NAME, load_franka_collision_model,
 )
 from robot_skill_stack.world.spatial_mapping import ObstacleBox
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
@@ -19,7 +19,7 @@ from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 
 class CollisionModelTests(unittest.TestCase):
     def setUp(self):
-        self.model = load_enhanced_collision_model()
+        self.model = load_franka_collision_model()
 
     def robot(self, positions=(.003, .003)):
         names = (FINGER_NAMES[1], 'panda_joint1', FINGER_NAMES[0])
@@ -85,7 +85,7 @@ class CollisionModelTests(unittest.TestCase):
                     metadata['descriptor_sha256'] = hashlib.sha256(descriptor.read_bytes()).hexdigest()
                 (directory/(MODEL_NAME+'.json')).write_text(json.dumps(metadata))
                 with self.assertRaises(PlanningFailure) as caught:
-                    load_enhanced_collision_model(directory)
+                    load_franka_collision_model(directory)
                 self.assertEqual(caught.exception.code, 'collision_model_invalid')
 
     def test_names_preserve_independent_finger_values_and_range_endpoints(self):

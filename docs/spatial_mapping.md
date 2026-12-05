@@ -91,9 +91,9 @@ Missing six-face evidence and contradictory measured FREE rays refuse inference.
 No GT obstacle geometry or fixture identity enters reconstruction. Lula registers
 the physical floor at world Z = 0 independently of the mapping source.
 
-The RGB-D global source requires enhanced collision geometry and automatic robot
-filtering. Selection enforces current generation, healthy fresh occupancy and
-nonempty, unexpired cuboids within budget. The nominal freshness limits are one
+The RGB-D global source requires automatic robot filtering. Selection enforces
+current generation, healthy fresh occupancy and nonempty, unexpired cuboids
+within budget. The nominal freshness limits are one
 second. Reconstructed requests admit the first new accepted publication and
 refuse source changes or failures instead of searching later exposures. Floor/base
 collisions still refuse planning. Occupied mode remains available without hidden

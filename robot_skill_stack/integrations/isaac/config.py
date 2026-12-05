@@ -70,7 +70,6 @@ class MotionConfig:
     strategy: str = 'direct'
     rrt_seed: int = 123456
     rrt_max_iterations: int = 10000
-    global_collision_model: str = 'stock'
 
     def __post_init__(self):
         if not isinstance(self.strategy, str):
@@ -85,9 +84,6 @@ class MotionConfig:
             raise ValueError('motion.rrt_seed must be an integer between 1 and 2147483647')
         if type(self.rrt_max_iterations) is not int or not 1 <= self.rrt_max_iterations <= 50000:
             raise ValueError('motion.rrt_max_iterations must be an integer between 1 and 50000')
-        if (not isinstance(self.global_collision_model, str)
-                or self.global_collision_model not in ('stock', 'enhanced')):
-            raise ValueError("motion.global_collision_model must be 'stock' or 'enhanced'")
 
 
 @dataclass(frozen=True)
@@ -105,11 +101,8 @@ class SceneConfig:
         if self.motion.strategy == 'global':
             if not self.spatial_mapping.enabled:
                 raise ValueError('Global motion requires enabled Spatial Mapping')
-            if self.spatial_mapping.source == 'rgbd':
-                if self.motion.global_collision_model != 'enhanced':
-                    raise ValueError('RGB-D global motion requires the enhanced collision model')
-                if not self.spatial_mapping.automatic_robot_filter:
-                    raise ValueError('RGB-D global motion requires automatic robot self-filtering')
+            if self.spatial_mapping.source == 'rgbd' and not self.spatial_mapping.automatic_robot_filter:
+                raise ValueError('RGB-D global motion requires automatic robot self-filtering')
 
 
 def load_scene_config(path: str | Path) -> SceneConfig:

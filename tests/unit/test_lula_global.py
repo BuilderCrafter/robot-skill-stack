@@ -15,7 +15,7 @@ from robot_skill_stack.integrations.isaac.manipulation.motion.lula_global import
     LulaGlobalPlanner, adjacent_self_collision_pairs, orientation_error,
 )
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
-from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
+from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_franka_collision_model
 from robot_skill_stack.world.spatial_mapping import ObstacleBox
 from tests.support.global_native import sample_trajectory
 
@@ -114,8 +114,11 @@ class PlannerFixture:
         self.sdk=NS(lula=lula,RRT=RRT,Kinematics=Kinematics,Generator=Generator,
             load_config=lambda *args:dict(robot_description_path=str(self.urdf),urdf_path=str(self.urdf),
                 rrt_config_path=str(self.urdf),end_effector_frame_name='right_gripper'))
-        self.backend=NS(robot=NS(get_world_pose=lambda:(np.zeros(3),np.array([1,0,0,0]))),
-            end_effector_frame='right_gripper')
+        self.backend = NS(robot=NS(get_world_pose=lambda: (np.zeros(3), np.array([1, 0, 0, 0])),
+            dof_names=(*NAMES, 'panda_finger_joint1', 'panda_finger_joint2'),
+            get_joint_positions=lambda: np.array([0.] * 7 + [.003, .003])), end_effector_frame='right_gripper')
+        self.model = replace(load_franka_collision_model(),
+            urdf_sha256=hashlib.sha256(self.urdf.read_bytes()).hexdigest())
         self.boxes=()
         self.target=Pose([.5,0,.4],[1,0,0,0])
 
@@ -125,81 +128,69 @@ class LulaGlobalTests(unittest.TestCase):
         temporary=TemporaryDirectory();self.addCleanup(temporary.cleanup)
         return PlannerFixture(temporary.name,**kwargs)
 
-    def plan(self, fixture):
-        planner=LulaGlobalPlanner(fixture.backend,seed=17,max_iterations=500,_sdk=fixture.sdk)
+    def planner(self, fixture):
+        planner = LulaGlobalPlanner(fixture.backend, model=fixture.model, seed=17, max_iterations=500, _sdk=fixture.sdk)
         self.addCleanup(planner.close)
-        return planner,planner.plan(fixture.target,np.zeros(7),fixture.boxes,.025,.1)
+        return planner
 
-    def enhanced(self, fixture):
-        model = replace(load_enhanced_collision_model(),
-            urdf_sha256=hashlib.sha256(fixture.urdf.read_bytes()).hexdigest())
-        fixture.backend.robot.dof_names = (*NAMES, 'panda_finger_joint1', 'panda_finger_joint2')
-        fixture.backend.robot.get_joint_positions = lambda: np.array([0.]*7+[.003, .003])
-        return model
+    def plan(self, fixture):
+        planner = self.planner(fixture)
+        return planner, planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
 
-    def test_enhanced_description_is_shared_by_search_ik_and_trajectory_validator(self):
-        fixture = self.fixture(); model = self.enhanced(fixture)
-        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.lula_global.load_enhanced_collision_model',
-                return_value=model):
-            planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
-            self.addCleanup(planner.close)
-            result = planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
+    def test_description_is_shared_by_search_ik_and_trajectory_validator(self):
+        fixture = self.fixture()
+        _, result = self.plan(fixture)
+        model = fixture.model
         configs = [row[1] for row in fixture.events if row[0] in ('rrt_config', 'kinematics_config', 'generator_config')]
         self.assertEqual(len(configs), 3)
         for config in configs:
             self.assertEqual(config['robot_description_path'], str(model.descriptor_path))
             self.assertEqual(config['urdf_path'], str(fixture.urdf))
-        self.assertEqual(result.diagnostics['global_collision_model'], 'enhanced')
         self.assertEqual(result.diagnostics['sdk_configuration_sha256'], dict(
             robot_description_path=model.descriptor_sha256, urdf_path=model.urdf_sha256, rrt_config_path=model.urdf_sha256))
-        self.assertEqual(result.diagnostics['enhanced_model_metadata_sha256'], model.metadata_sha256)
+        self.assertEqual(result.diagnostics['collision_model_metadata_sha256'], model.metadata_sha256)
         self.assertTrue(result.diagnostics['base_geometry_preflight']['all_configurations'])
 
-    def test_changed_urdf_cannot_silently_fall_back_to_stock_on_retry(self):
-        fixture = self.fixture(); model = self.enhanced(fixture)
-        fixture.urdf.write_text('changed asset')
-        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.lula_global.load_enhanced_collision_model',
-                return_value=model):
-            planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
-            self.addCleanup(planner.close)
-            for _ in range(2):
-                with self.assertRaises(PlanningFailure) as caught: _ = planner.joint_names
-                self.assertEqual(caught.exception.code, 'collision_model_invalid')
-        self.assertFalse(any(row[0] == 'rrt_config' for row in fixture.events))
+    def test_invalid_assets_reject_before_sdk_construction_even_on_retry(self):
+        for asset in ('urdf', 'changed_descriptor', 'missing_descriptor'):
+            with self.subTest(asset=asset):
+                fixture = self.fixture()
+                if asset == 'urdf':
+                    fixture.urdf.write_text('changed URDF')
+                else:
+                    descriptor = fixture.urdf.with_suffix('.yaml')
+                    if asset == 'changed_descriptor':
+                        descriptor.write_text('changed descriptor')
+                    fixture.model = replace(fixture.model, descriptor_path=descriptor)
+                planner = self.planner(fixture)
+                for _ in range(2):
+                    with self.assertRaises(PlanningFailure) as caught:
+                        _ = planner.joint_names
+                    self.assertEqual(caught.exception.code, 'collision_model_invalid')
+                self.assertFalse(any(row[0] == 'rrt_config' for row in fixture.events))
 
     def test_base_preflight_rejects_possible_collision_before_ik_or_search(self):
-        fixture = self.fixture(); model = self.enhanced(fixture)
-        fixture.boxes = (ObstacleBox('near_base', model.base_center, (.02,.02,.02), 10.),)
-        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.lula_global.load_enhanced_collision_model',
-                return_value=model):
-            planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
-            self.addCleanup(planner.close)
-            with self.assertRaises(PlanningFailure) as caught:
-                planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
+        fixture = self.fixture()
+        fixture.boxes = (ObstacleBox('near_base', fixture.model.base_center, (.02,.02,.02), 10.),)
+        with self.assertRaises(PlanningFailure) as caught:
+            self.plan(fixture)
         self.assertEqual(caught.exception.code, 'base_geometry_rejected')
         self.assertEqual(caught.exception.details['base_preflight'][-1]['id'], 'near_base')
         self.assertFalse(any(row[0] in ('ik', 'rrt_call', 'trajectory') for row in fixture.events))
 
-    def test_enhanced_pair_certificate_never_excludes_finger_against_link6(self):
+    def test_pair_certificate_never_excludes_finger_against_link6(self):
         for extra in ((), (('panda_leftfinger', 'panda_link6'),)):
             with self.subTest(extra=extra):
                 fixture = self.fixture(self_pairs=(('panda_leftfinger', 'panda_rightfinger'), *extra))
-                model = self.enhanced(fixture)
-                with patch('robot_skill_stack.integrations.isaac.manipulation.motion.lula_global.load_enhanced_collision_model',
-                        return_value=model):
-                    planner = LulaGlobalPlanner(fixture.backend, collision_model='enhanced', _sdk=fixture.sdk)
-                    self.addCleanup(planner.close)
-                    if extra:
-                        with self.assertRaises(PlanningFailure) as caught:
-                            planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
-                        self.assertEqual(caught.exception.code, 'invalid_start')
-                        self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
-                    else:
-                        result = planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
-                        self.assertEqual(result.diagnostics['certified_self_collision_exclusions'],
-                            [['panda_leftfinger', 'panda_rightfinger']])
-        stock = self.fixture(self_pairs=(('panda_leftfinger', 'panda_rightfinger'),))
-        with self.assertRaises(PlanningFailure): self.plan(stock)
+                if extra:
+                    with self.assertRaises(PlanningFailure) as caught:
+                        self.plan(fixture)
+                    self.assertEqual(caught.exception.code, 'invalid_start')
+                    self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
+                else:
+                    _, result = self.plan(fixture)
+                    self.assertEqual(result.diagnostics['certified_self_collision_exclusions'],
+                        [['panda_leftfinger', 'panda_rightfinger']])
 
     def test_preserves_joint_route_full_pose_and_native_seed(self):
         fixture=self.fixture();planner,result=self.plan(fixture)
@@ -251,8 +242,7 @@ class LulaGlobalTests(unittest.TestCase):
 
     def test_exhausted_search_has_no_direct_or_trajectory_fallback(self):
         fixture=self.fixture(search_success=False)
-        planner=LulaGlobalPlanner(fixture.backend,seed=17,max_iterations=500,_sdk=fixture.sdk)
-        self.addCleanup(planner.close)
+        planner = self.planner(fixture)
         start = np.array([.8, -.8, .8, 0., 0., 0., 0.])
         with self.assertRaises(PlanningFailure) as caught:
             planner.plan(fixture.target, start, fixture.boxes, .025, .1)

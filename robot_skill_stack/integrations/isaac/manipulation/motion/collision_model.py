@@ -30,12 +30,6 @@ FINGER_NAMES = ('panda_finger_joint1', 'panda_finger_joint2')
 FINGER_FRAMES = ('panda_leftfinger', 'panda_rightfinger')
 
 
-def validate_model_selection(value: str) -> str:
-    if not isinstance(value, str) or value not in ('stock', 'enhanced'):
-        raise ValueError("global_collision_model must be 'stock' or 'enhanced'")
-    return value
-
-
 def _finite(value: ArrayLike, shape: tuple[int, ...], label: str) -> np.ndarray:
     array = np.asarray(value, dtype=float)
     if array.shape != shape or not np.isfinite(array).all():
@@ -44,7 +38,7 @@ def _finite(value: ArrayLike, shape: tuple[int, ...], label: str) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class EnhancedCollisionModel:
+class FrankaCollisionModel:
     """Certified artifacts, finger limits and fixed-base geometry, in meters."""
 
     descriptor_path: Path
@@ -163,7 +157,7 @@ def _validate_finger_pair(metadata: dict, limits: np.ndarray, urdf_digest: str) 
         raise ValueError('Finger-pair separating intervals disagree with the certificate')
 
 
-def load_enhanced_collision_model(directory: str | Path | None = None) -> EnhancedCollisionModel:
+def load_franka_collision_model(directory: str | Path | None = None) -> FrankaCollisionModel:
     """Load the supported model; geometric certificates are established offline."""
     folder = MODEL_DIRECTORY if directory is None else Path(directory)
     descriptor = folder / (MODEL_NAME+'.yaml')
@@ -209,7 +203,7 @@ def load_enhanced_collision_model(directory: str | Path | None = None) -> Enhanc
             raise ValueError('Base AABB must contain its eight distinct corners')
 
         _validate_finger_pair(metadata, limits, urdf_digest)
-        return EnhancedCollisionModel(descriptor, digest, tuple(limits), tuple(center), radius,
+        return FrankaCollisionModel(descriptor, digest, tuple(limits), tuple(center), radius,
             tuple(tuple(row) for row in corners), urdf_digest, hashlib.sha256(metadata_bytes).hexdigest(),
             certified_self_collision_exclusions=frozenset((frozenset(FINGER_FRAMES),)))
     except Exception as error:

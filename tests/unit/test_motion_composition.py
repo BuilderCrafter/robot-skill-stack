@@ -24,7 +24,7 @@ class MotionCompositionTests(unittest.TestCase):
             config=bootstrap.load_scene_config('profile.toml')
             with self.assertRaisesRegex(ValueError,'Spatial Mapping access'):
                 bootstrap.create_backend('world','robot',config.robot,
-                    motion=MotionConfig(strategy='global',global_collision_model='enhanced'))
+                    motion=MotionConfig(strategy='global'))
             self.assertEqual(env.backend_calls,[])
 
     def test_frozen_global_enables_existing_worker_product_without_second_mapper(self):
@@ -33,7 +33,7 @@ class MotionCompositionTests(unittest.TestCase):
                 from robot_skill_stack.integrations.isaac.observation_runtime import create_observation_runtime
                 config=bootstrap.load_scene_config('profile.toml')
                 config=replace(config,spatial_mapping=replace(config.spatial_mapping,enabled=True,source='rgbd',camera_prim_paths=('/CameraA','/CameraB'),automatic_robot_filter=True),
-                    motion=MotionConfig(strategy='global',global_collision_model='enhanced'))
+                    motion=MotionConfig(strategy='global'))
                 service=NS(close=Mock())
                 # Source acquisition itself is already tested by the existing
                 # observation runtime. Borrow a pre-existing camera pool here.
@@ -63,14 +63,13 @@ class MotionCompositionTests(unittest.TestCase):
             resolver = Mock(side_effect=AssertionError('Global motion must not request occupancy'))
             with patch.dict('sys.modules', {module_name: global_motion}):
                 backend, _ = bootstrap.create_backend('world', 'robot', config.robot,
-                    motion=MotionConfig(strategy='global', global_collision_model='enhanced',
-                        rrt_seed=7, rrt_max_iterations=2500),
+                    motion=MotionConfig(strategy='global', rrt_seed=7, rrt_max_iterations=2500),
                     mapping_source_provider=resolver)
                 global_motion.GlobalRrtStrategy.assert_not_called()
                 selected = env.backend_calls[-1]['strategy_factory'](backend)
             self.assertIs(selected.backend, backend)
             global_motion.GlobalRrtStrategy.assert_called_once_with(backend,
-                seed=7, max_iterations=2500, collision_model='enhanced', mapping_source_provider=resolver)
+                seed=7, max_iterations=2500, mapping_source_provider=resolver)
             resolver.assert_not_called()
 
     def test_factory_rejects_invalid_programmatic_settings_before_constructing_backend(self):
@@ -159,7 +158,7 @@ class MotionCompositionTests(unittest.TestCase):
                 config = replace(config,
                     spatial_mapping=replace(config.spatial_mapping, enabled=True, source='rgbd',
                         automatic_robot_filter=True, camera_prim_paths=('/World/PerceptionCamera',)),
-                    motion=MotionConfig(strategy='global', global_collision_model='enhanced'))
+                    motion=MotionConfig(strategy='global'))
                 view = object()
                 service = NS(snapshot=Mock(return_value=view),
                     health={'fresh': True, 'timestamp': 12., 'generation': 7})

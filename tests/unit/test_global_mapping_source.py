@@ -30,7 +30,7 @@ class GroundTruthPlanningTests(unittest.IsolatedAsyncioTestCase):
         self.source._worker.finish()
         self.assertTrue(self.source.poll().accepted)
 
-    async def test_first_empty_publication_admits_stock_plan_with_only_physical_floor(self):
+    async def test_first_empty_publication_admits_plan_with_only_physical_floor(self):
         def first(backend):
             self.assertFalse(backend.robot.actions)
             self.publish()

@@ -22,7 +22,6 @@ stride = 2
 
 [motion]
 strategy = "global"
-global_collision_model = "enhanced"
 rrt_seed = 123456
 rrt_max_iterations = 10000
 

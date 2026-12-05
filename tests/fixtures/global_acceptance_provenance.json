@@ -152,8 +152,8 @@
       "source": "Previously accepted unchanged nominal partial run profile",
       "original_source_sha256": "fd81ff00399f70ea340b778b2d68e7d0bca11dcb31388ebecd6be1bd28d73568",
       "copy_format": "Original copy normalized final blank lines",
-      "retained_sha256": "c4d44024eb5040f92efc5826be3ddd11df6333f6f2070951d98fb3c56d5ec630",
-      "configuration_migration": "Obstacle source, representation and budget now belong to spatial_mapping. Camera, grid, timing and RRT parameters retain their original values."
+      "retained_sha256": "aee0efca2ebd63a6c3b9eef6c74aacede33a7c617ba6e75b07180104bc04efa2",
+      "configuration_migration": "Obstacle source, representation and budget now belong to spatial_mapping. Global planning always uses the project Franka descriptor. Camera, grid, timing and RRT parameters retain their original values."
     },
     "global_partial.json": {
       "sha256": "ab781fd204f94f5bef779d4b6e96254e3689d660deb82506a6eba644fe61e121",

@@ -41,7 +41,7 @@ size = [0.05, 0.05, 0.05]
 | `ground_truth` | Existing object-root prim for ground truth; optional named object overrides |
 | `multi_view` | Opt-in experimental source: one or more distinct absolute `camera_prim_paths`; resolution, frame skew, voxel size and stride are validated |
 | `spatial_mapping` | Optional automatic runtime occupancy service; disabled by default, with its own source, bounds, camera paths and voxel budgets |
-| `motion` | Initialization-time `direct` or `global`; direct is default; global source/model and RGB-D representation are explicit |
+| `motion` | Selects `direct` (default) or `global` at initialization and sets the RRT seed and iteration budget |
 
 RGB-D may omit the entire ground-truth section; it needs no oracle object IDs,
 sizes, paths or SDK wrappers. Ground truth may omit the camera section. Both
@@ -79,7 +79,6 @@ normal Pick/Place behavior. For static GT global RRT:
 ```toml
 [motion]
 strategy = "global"
-global_collision_model = "enhanced"
 rrt_seed = 123456
 rrt_max_iterations = 10000
 
@@ -88,10 +87,10 @@ enabled = true
 source = "ground_truth"
 ```
 
-Global RRT requires enabled spatial mapping. Select `source = "rgbd"` and
-`automatic_robot_filter = true` for camera-derived obstacles with the enhanced
-collision model. In either source, `obstacle_representation = "occupied"` uses
-the selected voxels. Its `max_obstacles` budget defaults to 64 and accepts 1–128.
+Global RRT uses the project Franka collision description and requires enabled
+spatial mapping. Select `source = "rgbd"` and `automatic_robot_filter = true`
+for camera-derived obstacles. With either source,
+`obstacle_representation = "occupied"` uses the selected voxels. Its `max_obstacles` budget defaults to 64 and accepts 1–128.
 RGB-D also supports `obstacle_representation = "reconstructed"` with exactly 64.
 
 All source freshness, generation, calibration, robot-filter, FREE-evidence,

@@ -40,10 +40,11 @@ Franka-specific joint mapping lives in the Isaac motion adapter; generic route
 validation accepts explicit named joints.
 
 Static global motion uses `GlobalRrtStrategy` and `LulaGlobalPlanner`, with ordinary
-Lula IK, one pinned mapping publication, enhanced/stock model selection, joint/route/spline
-validation, tracking checks, terminal settling and final hold. Planner resources
-close in the existing cleanup path. Ground-truth global motion uses the occupied
-cuboids from the configured mapping workspace.
+Lula IK, one pinned mapping publication, joint/route/spline validation, tracking
+checks, terminal settling and final hold. The strategy and planner share one
+certified Franka collision model per request. Ground-truth global motion uses
+the occupied cuboids from the configured mapping workspace. Planner resources
+close in the existing cleanup path.
 The optional reactive obstacle strategy and registry are retired. Direct RMPflow
 continues to use its ordinary controller.
 
@@ -69,8 +70,8 @@ used by the GUI/runtime.
 
 ## RGB-D global planning
 
-RGB-D global planning requires the enhanced model and enabled mapping with automatic
-robot filtering. Reconstructed mode waits cooperatively, within the existing
+RGB-D global planning requires enabled mapping with automatic robot filtering.
+Reconstructed mode waits cooperatively, within the existing
 five-second admission deadline, for the first new accepted publication. It then
 captures once with the original strict one-second freshness check. It does not
 search for a favorably qualified exposure or retry a rejected source.

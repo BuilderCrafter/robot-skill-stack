@@ -66,8 +66,7 @@ def create_backend(world: World, robot: Franka, config: RobotConfig, *, motion: 
         if selected.strategy == 'global':
             from .motion.global_rrt import GlobalRrtStrategy
             return GlobalRrtStrategy(backend, mapping_source_provider=mapping_source_provider,
-                seed=selected.rrt_seed, max_iterations=selected.rrt_max_iterations,
-                collision_model=selected.global_collision_model)
+                seed=selected.rrt_seed, max_iterations=selected.rrt_max_iterations)
         from .motion.direct import DirectRmpflowStrategy
         return DirectRmpflowStrategy(backend)
 

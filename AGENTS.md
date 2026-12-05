@@ -26,7 +26,10 @@ remains experimental and opt-in.
 The optional reactive avoidance strategy is retired.
 
 For global planning, the physical floor is static and horizontal at world Z = 0
-beneath the mounted robot. Spatial mapping supplies every environmental obstacle.
+beneath the mounted robot. Every global request uses the project-owned Franka
+collision description. Each measured finger position and each available native
+finger target must stay within 1–5 mm. Use direct motion for Pick and Place.
+Spatial mapping supplies every environmental obstacle.
 Its workspace bounds define coverage. Voxelization, cuboid approximation and
 bounded obstacle selection are accepted limitations. Generalized mapping stays
 independent of Isaac, USD and Lula.

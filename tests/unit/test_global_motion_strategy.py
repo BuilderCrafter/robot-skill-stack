@@ -2,13 +2,14 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from robot_skill_stack.common.types import GripperState, Pose
 from robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt import GlobalRrtStrategy
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
-from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
+from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_franka_collision_model
 
 
 ARM = tuple(f"panda_joint{i}" for i in range(1, 8))
@@ -20,7 +21,7 @@ class Robot:
     def __init__(self):
         self.q = np.zeros(9)
         self.qd = np.zeros(9)
-        self.q[[0, 8]] = .04
+        self.q[[0, 8]] = .003
         self.actions, self.follow = [], True
 
     def get_joint_positions(self):
@@ -75,7 +76,8 @@ class Planner:
     def __init__(self):
         self.closed, self.error, self.close_error = False, None, False
         self.no_motion, self.calls = False, []
-        self.diagnostics = {"rrt_seconds": .01}
+        self.diagnostics = {"rrt_seconds": .01, "sdk_configuration_sha256": {
+            "robot_description_path": load_franka_collision_model().descriptor_sha256}}
         self.trajectory = SimpleNamespace(get_joint_targets=lambda t: (np.full(7, .1*t), np.full(7, .1)))
 
     def plan(self, target, start, boxes, **kwargs):
@@ -113,24 +115,17 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             action_factory=lambda **kwargs: SimpleNamespace(**kwargs))
         self.target = Pose([.1, 0, 0], [1., 0, 0, 0])
 
-    def enhanced(self):
-        self.strategy.collision_model = 'enhanced'
-        self.backend.robot.q[[0, 8]] = .003
-        self.planner.diagnostics['sdk_configuration_sha256'] = dict(
-            robot_description_path=load_enhanced_collision_model().descriptor_sha256)
-
-    async def test_enhanced_plan_model_must_match_the_preloaded_finger_contract(self):
+    async def test_plan_model_must_match_the_preloaded_finger_contract(self):
         for observed in (None, 'wrong-model'):
             with self.subTest(observed=observed):
-                self.setUp(); self.enhanced()
+                self.setUp()
                 self.planner.diagnostics['sdk_configuration_sha256'] = dict(robot_description_path=observed)
                 result = await self.strategy.move_to_pose_async(self.target)
                 self.assertEqual(result.details['failure_code'], 'collision_model_invalid')
                 self.assertEqual(self.backend.robot.actions, [])
                 self.assertTrue(self.planner.closed)
 
-    async def test_enhanced_range_is_checked_before_capture_and_stock_stays_available(self):
-        self.enhanced()
+    async def test_finger_range_is_checked_before_source_selection(self):
         self.backend.robot.q[0] = .04
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details['failure_code'], 'unsupported_gripper_configuration')
@@ -138,17 +133,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.factory_calls, [])
         self.assertEqual(self.backend.robot.actions, [])
 
-    async def test_enhanced_model_selection_preserves_motion_and_original_settling(self):
-        self.enhanced()
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertTrue(result.ok, result.message)
-        self.assertEqual(self.factory_calls, [dict(seed=123456, max_iterations=10000,
-            collision_model='enhanced')])
-        np.testing.assert_array_equal(self.backend.robot.q[[0, 8]], [.003, .003])
-        self.assertAlmostEqual(result.details['execution_sim_seconds'], 1.35)
-
-    async def test_enhanced_fingers_changed_during_planning_reject_before_commands(self):
-        self.enhanced()
+    async def test_fingers_changed_during_planning_reject_before_commands(self):
         original = self.planner.plan
         def changed(*args, **kwargs):
             plan = original(*args, **kwargs)
@@ -160,8 +145,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.robot.actions, [])
         self.assertTrue(self.planner.closed)
 
-    async def test_enhanced_changed_fingers_cannot_report_zero_motion_success(self):
-        self.enhanced()
+    async def test_changed_fingers_cannot_report_zero_motion_success(self):
         self.planner.no_motion = True
         original = self.planner.plan
         def changed(*args, **kwargs):
@@ -177,7 +161,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
     async def test_gripper_change_during_execution_stops_at_measured_arm(self):
         for stalled in (False, True):
             with self.subTest(stalled=stalled):
-                self.setUp(); self.enhanced()
+                self.setUp()
                 self.backend.freeze = stalled
                 measured = []
                 def changed(backend):
@@ -194,7 +178,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('measured arm', result.details['final_hold_mode'])
 
     async def test_native_opening_target_rejects_before_out_of_range_measured_motion(self):
-        self.enhanced()
         targets = self.backend.robot.q.copy(); targets[8] = .04
         self.backend.robot.get_applied_action = lambda: SimpleNamespace(joint_positions=targets,
             joint_indices=None)
@@ -212,13 +195,18 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             stamps.append(stamp)
             return targets(stamp)
         self.planner.trajectory.get_joint_targets = sample
-        result = await self.strategy.move_to_pose_async(self.target)
+        model = load_franka_collision_model()
+        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt.load_franka_collision_model',
+                   return_value=model) as load:
+            result = await self.strategy.move_to_pose_async(self.target)
+        load.assert_called_once_with()
         self.assertTrue(result.ok, result.message)
         self.assertEqual(self.source_calls, 1)
-        self.assertEqual(self.factory_calls, [dict(seed=123456, max_iterations=10000)])
+        self.assertIs(self.factory_calls[0]['model'], model)
+        self.assertEqual(self.factory_calls, [dict(model=model, seed=123456, max_iterations=10000)])
         self.assertTrue(self.planner.closed)
         self.assertTrue(result.details["final_hold"])
-        self.assertTrue(np.array_equal(self.backend.robot.q[[0, 8]], [.04, .04]))
+        self.assertTrue(np.array_equal(self.backend.robot.q[[0, 8]], [.003, .003]))
         for action in self.backend.robot.actions:
             self.assertEqual(tuple(action.joint_indices), (7, 6, 5, 4, 3, 2, 1))
         # The final feedback sample confirms settling. Only the cleanup hold follows it.
@@ -231,7 +219,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             np.testing.assert_array_equal(action.joint_velocities, qd if stamp < 1. else np.zeros(7))
         self.assertTrue(np.all(self.backend.robot.actions[-1].joint_velocities == 0))
         self.assertTrue(np.allclose(self.backend.robot.actions[-1].joint_positions, .1))
-        self.assertGreaterEqual(result.details["execution_sim_seconds"], 1.)
+        self.assertAlmostEqual(result.details["execution_sim_seconds"], 1.35)
         self.assertEqual(self.planner.calls[0][0].orientation.tolist(), [1., 0, 0, 0])
 
     async def test_invalid_full_pose_rejected_before_snapshot_or_action(self):
@@ -302,9 +290,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tracking_failure_stops_and_preserves_hold(self):
         self.backend.robot.follow = False
-        self.planner.plan = lambda *a, **k: SimpleNamespace(joint_names=ARM,
-            route=np.array([np.zeros(7), np.ones(7)]), duration=1., diagnostics={},
-            trajectory=SimpleNamespace(get_joint_targets=lambda t: (np.full(7, t), np.ones(7))))
+        self.planner.trajectory.get_joint_targets = lambda t: (np.full(7, t), np.ones(7))
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details["failure_code"], "tracking_failure")
         self.assertEqual(result.details["max_tracking_error_rad"], result.details["tracking_error_rad"])

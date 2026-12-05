@@ -52,30 +52,24 @@ class MotionConfigTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'enabled Spatial Mapping'):
                 self.load(f'[spatial_mapping]\nsource = "{source}"\n[motion]\nstrategy = "global"')
 
-    def test_gt_accepts_either_collision_model_and_explicit_search_limits(self):
-        for model in ('stock', 'enhanced'):
-            config = self.load('[spatial_mapping]\nenabled = true\n[motion]\nstrategy = "global"\n'
-                               f'global_collision_model = "{model}"\nrrt_seed = 7\nrrt_max_iterations = 2000')
-            self.assertEqual(config.spatial_mapping.source, 'ground_truth')
-            self.assertEqual((config.motion.rrt_seed, config.motion.rrt_max_iterations), (7, 2000))
-        self.assertEqual(MotionConfig().global_collision_model, 'stock')
-        with self.assertRaisesRegex(ValueError, 'global_collision_model'):
-            MotionConfig(global_collision_model='unknown')
+    def test_gt_global_accepts_explicit_search_limits(self):
+        config = self.load('[spatial_mapping]\nenabled = true\n[motion]\nstrategy = "global"\n'
+                           'rrt_seed = 7\nrrt_max_iterations = 2000')
+        self.assertEqual(config.spatial_mapping.source, 'ground_truth')
+        self.assertEqual((config.motion.rrt_seed, config.motion.rrt_max_iterations), (7, 2000))
 
     def test_retired_motion_options_are_rejected(self):
         for option in ('global_obstacle_source = "static"', 'global_rgbd_representation = "occupied"', 'max_obstacles = 64'):
             with self.subTest(option=option), self.assertRaisesRegex(ValueError, 'Invalid scene configuration'):
                 self.load('[motion]\n' + option)
 
-    def test_rgbd_global_requires_enhanced_model_and_automatic_filter(self):
+    def test_rgbd_global_requires_automatic_filter(self):
         base = self.load('')
         mapping = SpatialMappingConfig(enabled=True, source='rgbd')
-        motion = MotionConfig(strategy='global', global_collision_model='enhanced')
+        motion = MotionConfig(strategy='global')
         with self.assertRaisesRegex(ValueError, 'automatic robot self-filtering'):
             replace(base, motion=motion, spatial_mapping=mapping)
         mapping = replace(mapping, automatic_robot_filter=True)
-        with self.assertRaisesRegex(ValueError, 'enhanced collision model'):
-            replace(base, motion=replace(motion, global_collision_model='stock'), spatial_mapping=mapping)
         self.assertEqual(replace(base, motion=motion, spatial_mapping=mapping).spatial_mapping, mapping)
 
     def test_representation_and_budget_belong_to_mapping(self):

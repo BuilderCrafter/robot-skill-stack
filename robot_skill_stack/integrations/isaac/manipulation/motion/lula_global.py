@@ -26,9 +26,9 @@ from robot_skill_stack.common.types import Pose
 from robot_skill_stack.manipulation.motion.joint_route import (
     PlanningFailure, check_joint_limits, interpolate_route, route_array,
 )
-from .collision_model import EnhancedCollisionModel, load_enhanced_collision_model, validate_model_selection
 
 if TYPE_CHECKING:
+    from .collision_model import FrankaCollisionModel
     from isaacsim.robot_motion.motion_generation.lula import RRT, LulaCSpaceTrajectoryGenerator, LulaTrajectory
     from ..franka_backend import IsaacFrankaBackend
     from robot_skill_stack.world.spatial_mapping import ObstacleBox
@@ -101,20 +101,18 @@ def _load_sdk() -> SimpleNamespace:
 class LulaGlobalPlanner:
     """One bounded IK/RRT/trajectory transaction against a frozen scene.
 
-    Stock retains 55 arm/hand spheres and nominal .025 m fingers. The opt-in
-    project description includes a guarded finger-range envelope. Native RRT
-    uses its own collision policy. The explicit inspector applies the URDF
-    adjacency mask and any certified finger-pair exclusion.
+    RRT, kinematics and trajectory generation share the certified Franka
+    description. The inspector also applies the URDF adjacency mask and the
+    certified finger-pair exclusion.
     """
-    def __init__(self, backend: IsaacFrankaBackend, *, seed: int = 123456, max_iterations: int = 10000,
-                 collision_model: str = 'stock', _sdk: SimpleNamespace | None = None) -> None:
+    def __init__(self, backend: IsaacFrankaBackend, *, model: FrankaCollisionModel, seed: int = 123456,
+                 max_iterations: int = 10000, _sdk: SimpleNamespace | None = None) -> None:
         if type(seed) is not int or seed <= 0:
             raise ValueError('RRT seed must be a positive integer')
         if type(max_iterations) is not int or not 1 <= max_iterations <= 50000:
             raise ValueError('RRT max_iterations must be from 1 through 50000')
         self.backend, self.seed, self.max_iterations = backend, seed, max_iterations
-        self.collision_model = validate_model_selection(collision_model)
-        self._collision_model: EnhancedCollisionModel | None = None
+        self._model = model
         self._sdk, self._owner, self._closed = _sdk, threading.get_ident(), False
         self._planner: RRT | None = None
         self._generator: LulaCSpaceTrajectoryGenerator | None = None
@@ -140,11 +138,17 @@ class LulaGlobalPlanner:
         self._sdk = self._sdk or _load_sdk()
         if self._config is None:
             config = dict(self._sdk.load_config('Franka', 'RRT'))
-            if self.collision_model == 'enhanced':
-                self._collision_model = load_enhanced_collision_model()
-                if hashlib.sha256(Path(config['urdf_path']).read_bytes()).hexdigest() != self._collision_model.urdf_sha256:
-                    raise PlanningFailure('collision_model_invalid', 'Installed URDF differs from enhanced-model certification')
-                config['robot_description_path'] = str(self._collision_model.descriptor_path)
+            model = self._model
+            try:
+                urdf_hash = hashlib.sha256(Path(config['urdf_path']).read_bytes()).hexdigest()
+                descriptor_hash = hashlib.sha256(model.descriptor_path.read_bytes()).hexdigest()
+            except OSError as error:
+                raise PlanningFailure('collision_model_invalid', str(error)) from error
+            if urdf_hash != model.urdf_sha256:
+                raise PlanningFailure('collision_model_invalid', 'Installed URDF differs from the certified Franka URDF')
+            if descriptor_hash != model.descriptor_sha256:
+                raise PlanningFailure('collision_model_invalid', 'Franka descriptor changed after validation')
+            config['robot_description_path'] = str(model.descriptor_path)
             self._config = config
         if self._planner is None:
             self._planner = self._sdk.RRT(**self._config)
@@ -272,8 +276,7 @@ class LulaGlobalPlanner:
         """Publish one summary for each frozen-world planning request."""
         outcomes = []
         diagnostics = dict(state='initializing', seed=self.seed, max_iterations=self.max_iterations,
-            global_collision_model=self.collision_model, candidate_outcomes=outcomes,
-            ik_candidates_attempted=0, rrt_waypoints=0, rrt_seconds=0.)
+            candidate_outcomes=outcomes, ik_candidates_attempted=0, rrt_waypoints=0, rrt_seconds=0.)
         self._last_diagnostics = diagnostics
         try:
             result = self._plan(target, start_q, boxes, position_tolerance, orientation_tolerance, diagnostics)
@@ -318,12 +321,10 @@ class LulaGlobalPlanner:
             raise PlanningFailure('planner_unavailable', 'Installed Lula rejected the recorded RRT seed')
         self._register(boxes, base_position, base_rotation)
         diagnostics['mapped_obstacles'] = len(boxes)
-        excluded_pairs = adjacent_self_collision_pairs(config['urdf_path'])
-        model = self._collision_model
-        if model is not None:
-            excluded_pairs |= model.certified_self_collision_exclusions
-            diagnostics['certified_self_collision_exclusions'] = [
-                sorted(pair) for pair in model.certified_self_collision_exclusions]
+        model = self._model
+        excluded_pairs = adjacent_self_collision_pairs(config['urdf_path']) | model.certified_self_collision_exclusions
+        diagnostics['certified_self_collision_exclusions'] = [
+            sorted(pair) for pair in model.certified_self_collision_exclusions]
         check_configuration = partial(self._configuration, base_position=base_position,
                                       base_rotation=base_rotation, excluded_pairs=excluded_pairs)
 
@@ -336,12 +337,11 @@ class LulaGlobalPlanner:
                 or np.any(np.minimum.reduce((velocity, acceleration, jerk)) <= 0)):
             raise PlanningFailure('planner_unavailable', 'Installed Franka limits are incomplete')
         start_q = np.asarray(start_q, float)
-        if model is not None:
-            diagnostics['enhanced_model_metadata_sha256'] = model.metadata_sha256
-            diagnostics['collision_model_fingers'] = model.check_gripper(self.backend.robot)
-            fixed_position, fixed_rotation = solver.compute_forward_kinematics(model.base_link, start_q)
-            diagnostics['base_geometry_preflight'] = model.preflight_base(boxes,
-                np.asarray(fixed_position) * meters_per_unit, fixed_rotation)
+        diagnostics['collision_model_metadata_sha256'] = model.metadata_sha256
+        diagnostics['collision_model_fingers'] = model.check_gripper(self.backend.robot)
+        fixed_position, fixed_rotation = solver.compute_forward_kinematics(model.base_link, start_q)
+        diagnostics['base_geometry_preflight'] = model.preflight_base(boxes,
+            np.asarray(fixed_position) * meters_per_unit, fixed_rotation)
         try:
             check_joint_limits(start_q[None, :], lower, upper)
             check_configuration(start_q, 'invalid_start')

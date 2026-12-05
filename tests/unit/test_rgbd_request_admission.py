@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from robot_skill_stack.common.types import Pose
 from robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt import GlobalRrtStrategy
-from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
 from robot_skill_stack.world.spatial_mapping.frozen import select_mapping_publication
 from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.spatial_mapping.reconstruction import InferredGeometry
@@ -21,9 +20,8 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.fixture=frozen_tests.FrozenRgbdCaptureTests();self.source=self.fixture.prepared(support=0., obstacle_representation='reconstructed')
         self.addCleanup(self.fixture.doCleanups)
         self.current=self.source;self.number=2;self.attach()
-        self.backend=Backend();self.backend.robot.q[[0,8]]=.003
-        self.planner=Planner();self.planner.diagnostics['sdk_configuration_sha256']={
-            'robot_description_path':load_enhanced_collision_model().descriptor_sha256}
+        self.backend=Backend()
+        self.planner=Planner()
         self.factories=[];self.captures=[]
         def select(source):
             self.assertFalse(self.backend.robot.actions)
@@ -34,7 +32,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.selection = selector.start()
         self.addCleanup(selector.stop)
         def factory(*a,**k):self.factories.append(True);return self.planner
-        self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',
+        self.strategy=GlobalRrtStrategy(self.backend,
             mapping_source_provider=lambda:self.current,
             planner_factory=factory,action_factory=lambda **k:NS(**k),
             clock=lambda:self.fixture.clock[0])

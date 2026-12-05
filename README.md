@@ -32,12 +32,12 @@ the [demo setup](docs/multiview_perception_final.md) gives the matching scene.
 ## Motion options
 
 Direct RMPflow remains the default and the complete Pick/Place baseline.
-For ground-truth global planning, enable the mapping worker in the scene profile.
+Global RRT uses the project Franka collision model and requires each finger to
+remain within 1–5 mm. For ground-truth planning, enable the mapping worker.
 
 ```toml
 [motion]
 strategy = "global"
-global_collision_model = "enhanced"
 
 [spatial_mapping]
 enabled = true

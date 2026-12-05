@@ -2,14 +2,18 @@
 
 Direct RMPflow is the default for manipulation. Global RRT freezes one spatial
 mapping publication per request. Both ground truth and RGB-D use the same Lula
-planner and executor.
+planner and executor. Every global request uses the calibrated Franka description
+in `config/motion/franka_enhanced_v4_2.yaml` and its matching JSON certificate.
+RRT, IK/FK, trajectory generation and collision inspection share this geometry.
+Each measured finger position and each available native position target must
+remain within 1–5 mm from admission through execution.
 
 ## Configuration
 
 For ground truth, enable `[spatial_mapping]` with `source = "ground_truth"`
-and set `[motion].strategy = "global"`. Both stock and enhanced Franka models
-are supported. GT acquisition skips the configured exclusions, the robot subtree
-and the two authored floor prims that Lula already represents at world Z = 0.
+and set `[motion].strategy = "global"`. GT acquisition skips the configured
+exclusions, the robot subtree and the two authored floor prims that Lula
+already represents at world Z = 0.
 The worker rasterizes the configured workspace and publishes selected occupied
 cuboids. Obstacles can be clipped at the bounds or omitted by occupancy filtering
 and the selection budget.
@@ -21,7 +25,6 @@ For RGB-D:
 ```toml
 [motion]
 strategy = "global"
-global_collision_model = "enhanced"
 
 [spatial_mapping]
 enabled = true
@@ -43,9 +46,9 @@ camera paths. See [configuration](configuration.md).
 
 `occupied` remains the default RGB-D representation and uses the original
 selected occupied cuboids. It does not complete hidden obstacle volume.
-`reconstructed` requires global frozen RGB-D, the enhanced model and exactly the
-64-proxy budget. It uses measured static yaw boxes only when all six face bounds,
-calibrated visibility/edge witnesses, robot exclusion and FREE contradictions
+`reconstructed` requires global frozen RGB-D and a budget of exactly 64 proxies.
+It uses measured static yaw boxes only when all six face bounds, calibrated
+visibility/edge witnesses, robot exclusion and FREE contradictions
 pass the existing qualification rules. Unsupported hidden bounds are refused.
 
 Every original selected cuboid must be retained or proven contained by all eight

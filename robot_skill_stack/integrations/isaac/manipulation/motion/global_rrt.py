@@ -15,7 +15,7 @@ from robot_skill_stack.manipulation.backend import BackendResult
 from robot_skill_stack.manipulation.motion import MappingSourceProvider
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, simulation_progress
 from robot_skill_stack.world.spatial_mapping.frozen import MappingSourceError, select_mapping_publication
-from .collision_model import EnhancedCollisionModel, load_enhanced_collision_model, validate_model_selection
+from .collision_model import FrankaCollisionModel, load_franka_collision_model
 from .franka_joints import map_arm_joints
 from .lula_global import LulaGlobalPlanner
 
@@ -46,13 +46,12 @@ class GlobalRrtStrategy:
 
     def __init__(
         self, backend: IsaacFrankaBackend, *, seed: int = 123456, max_iterations: int = 10000,
-        mapping_source_provider: MappingSourceProvider, collision_model: str = 'stock',
+        mapping_source_provider: MappingSourceProvider,
         planner_factory: Callable[..., LulaGlobalPlanner] = LulaGlobalPlanner,
         action_factory: Callable[..., ArticulationAction] = _action, clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._backend = backend
         self.seed, self.max_iterations = seed, max_iterations
-        self.collision_model = validate_model_selection(collision_model)
         self._mapping_source_provider = mapping_source_provider
         self._planner_factory = planner_factory
         self._action, self._clock = action_factory, clock
@@ -66,8 +65,7 @@ class GlobalRrtStrategy:
     @property
     def diagnostics(self) -> dict[str, object]:
         return dict(self._details, state=self._state, closed=self._closed,
-                    motion_strategy="global", seed=self.seed, max_iterations=self.max_iterations,
-                    global_collision_model=self.collision_model)
+                    motion_strategy="global", seed=self.seed, max_iterations=self.max_iterations)
 
     async def _await_publication(self, source: MappingService, epoch: int) -> tuple[int, int, float]:
         """Bind the first new accepted publication by generation, revision and acquisition time."""
@@ -119,7 +117,7 @@ class GlobalRrtStrategy:
         finally:
             audit['wait_seconds'] = self._clock()-started
 
-    async def _planning_boxes(self, epoch: int, model: EnhancedCollisionModel | None) -> tuple[ObstacleBox, ...]:
+    async def _planning_boxes(self, epoch: int, model: FrankaCollisionModel) -> tuple[ObstacleBox, ...]:
         """Resolve the late-bound service and pin one publication before planning."""
         try:
             source = self._mapping_source_provider()
@@ -128,8 +126,6 @@ class GlobalRrtStrategy:
         if source is None:
             raise PlanningFailure('planning_source_unavailable', 'Spatial Mapping is unavailable')
         settings = source.settings
-        if settings.source == 'rgbd' and model is None:
-            raise PlanningFailure('planning_source_unavailable', 'RGB-D planning requires the enhanced collision model')
         expected = None
         if (settings.obstacle_representation == 'reconstructed'
                 or (settings.source == 'ground_truth' and source.snapshot().timestamp is None)):
@@ -138,8 +134,7 @@ class GlobalRrtStrategy:
             self._live(epoch)
             if self._backend.gripper_feedback().state != GripperState.FREE:
                 raise PlanningFailure('unsupported_payload', 'Grasp state changed during mapping source admission.')
-            if model is not None:
-                self._details['gripper_contract'] = model.check_gripper(self._backend.robot)
+            self._details['gripper_contract'] = model.check_gripper(self._backend.robot)
             if self._mapping_source_provider() is not source:
                 raise PlanningFailure('planning_source_changed', 'Mapping service changed after admission.')
         self._state = "selecting_obstacles"
@@ -189,7 +184,6 @@ class GlobalRrtStrategy:
         self._details, self.last_plan_trace = {}, {}
         epoch = self._epoch
         planner = last_action = cancelled = None
-        model = None
         stop_at_measured_configuration = False
         result: BackendResult | None = None
         wall_start = None
@@ -211,14 +205,11 @@ class GlobalRrtStrategy:
             if feedback.state != GripperState.FREE:
                 raise PlanningFailure("unsupported_payload", "Global carrying is unsupported: payload collision geometry is not modeled.",
                                       {"grasp_state": feedback.state.value})
-            if self.collision_model == 'enhanced':
-                model = load_enhanced_collision_model()
-                self._details['gripper_contract'] = model.check_gripper(backend.robot)
+            model = load_franka_collision_model()
+            self._details['gripper_contract'] = model.check_gripper(backend.robot)
             boxes = await self._planning_boxes(epoch, model)
             self._live(epoch)
-            model_options = {} if model is None else dict(collision_model=self.collision_model)
-            planner = self._planner_factory(backend, seed=self.seed, max_iterations=self.max_iterations,
-                **model_options)
+            planner = self._planner_factory(backend, model=model, seed=self.seed, max_iterations=self.max_iterations)
             self._active_planner = planner
             names = tuple(planner.joint_names)
             indices = np.asarray(map_arm_joints(names, backend.robot.dof_names), dtype=int)
@@ -237,14 +228,13 @@ class GlobalRrtStrategy:
                 self._details["planning_and_validation_wall_seconds"] = self._clock()-started
                 self._details.update(planner.diagnostics if plan is None else plan.diagnostics)
             self._live(epoch)
-            if model is not None:
-                planned_hash = plan.diagnostics.get('sdk_configuration_sha256', {}).get('robot_description_path')
-                if planned_hash != model.descriptor_sha256:
-                    raise PlanningFailure('collision_model_invalid',
-                        'Planned collision description differs from the enforced gripper contract',
-                        dict(expected_collision_model_sha256=model.descriptor_sha256,
-                            planned_collision_model_sha256=planned_hash))
-                self._details['gripper_contract'] = model.check_gripper(backend.robot)
+            planned_hash = plan.diagnostics.get('sdk_configuration_sha256', {}).get('robot_description_path')
+            if planned_hash != model.descriptor_sha256:
+                raise PlanningFailure('collision_model_invalid',
+                    'Planned collision description differs from the enforced gripper contract',
+                    dict(expected_collision_model_sha256=model.descriptor_sha256,
+                        planned_collision_model_sha256=planned_hash))
+            self._details['gripper_contract'] = model.check_gripper(backend.robot)
             if tuple(plan.joint_names) != names:
                 raise PlanningFailure("joint_mapping_failure", "Planner changed joint order during the request.")
             if (abs(float(backend.world.current_time)-initial_time) > 1e-9
@@ -274,8 +264,7 @@ class GlobalRrtStrategy:
             terminal_commanded = False
             for step in range(backend.max_motion_steps):
                 self._live(epoch)
-                if model is not None:
-                    self._details['gripper_contract'] = model.check_gripper(backend.robot)
+                self._details['gripper_contract'] = model.check_gripper(backend.robot)
                 sim_time, sim_index = float(backend.world.current_time), int(backend.world.current_time_step_index)
                 advanced = simulation_progress(previous_time, sim_time, previous_index, sim_index,
                     maximum_pause_seconds=self.physics_stall_seconds,
