@@ -11,6 +11,7 @@ from robot_skill_stack.runtime.skill import FailureCode, SkillStatus
 from robot_skill_stack.world.model.entities import WorldObject
 from robot_skill_stack.world.model.world_model import WorldModel
 from tests.support.manipulation import FakeAsyncBackend
+from tests.unit.test_occupancy_placement import placement_fixture
 
 
 class PlaceModeTests(unittest.IsolatedAsyncioTestCase):
@@ -19,9 +20,7 @@ class PlaceModeTests(unittest.IsolatedAsyncioTestCase):
     def stack(self, landing=None, visible=True):
         model = WorldModel()
         obj = WorldObject("object_1", "cube", Pose([.45, 0, .025]), np.full(3, .05), visible=True)
-        obstacle = WorldObject("object_2", "cube", Pose([.45, .15, .025]), np.full(3, .05), visible=True)
         model.register(obj)
-        model.register(obstacle)
         model.set_held(obj.object_id)
         backend = FakeAsyncBackend()
         backend.closed = True
@@ -32,7 +31,8 @@ class PlaceModeTests(unittest.IsolatedAsyncioTestCase):
             obj.visible = visible
             return BackendResult(True)
         backend.open_gripper_async = AsyncMock(side_effect=release)
-        return model, backend, PlaceSkill(backend, model)
+        _, planner = placement_fixture(occupied=[(14,20,2)])
+        return model, backend, PlaceSkill(backend, model, planner)
 
     async def test_intentional_midair_release_succeeds_without_landing_accuracy_or_visibility(self):
         model, backend, skill = self.stack(landing=[.1, -.2, .025], visible=False)
@@ -123,12 +123,22 @@ class PlaceModeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(model.held_object_offset_in_ee)
                 self.assertEqual(backend.move_to_pose_async.await_count, 2)
 
-    async def test_occupied_target_rejected_before_commands_in_both_modes(self):
+    async def test_map_refusal_preserves_attachment_before_commands_in_both_modes(self):
         for mode in ('stable', 'release'):
-            with self.subTest(mode=mode):
-                model, backend, skill = self.stack()
-                result = await skill.execute_async(model.require('object_2').pose, mode=mode)
-                self.assertEqual(result.failure_code, FailureCode.TARGET_OCCUPIED)
-                backend.move_to_pose_async.assert_not_called()
-                backend.open_gripper_async.assert_not_called()
-                self.assertEqual(model.held_object_id, 'object_1')
+            for unavailable in (False, True):
+                with self.subTest(mode=mode, unavailable=unavailable):
+                    model, backend, skill = self.stack()
+                    model.set_held('object_1', object_offset_in_ee=[0, 0, .03])
+                    if unavailable:
+                        skill.placement_planner.mapping_source_provider = lambda: None
+                    result = await skill.execute_async(Pose([.45, .15, .025]), mode=mode)
+                    self.assertFalse(result.ok)
+                    if unavailable:
+                        self.assertEqual(result.details['placement_failure_reason'], 'mapping_unavailable')
+                    else:
+                        self.assertEqual(result.failure_code, FailureCode.TARGET_OCCUPIED)
+                    backend.move_to_pose_async.assert_not_called()
+                    backend.open_gripper_async.assert_not_called()
+                    self.assertTrue(backend.closed)
+                    self.assertEqual(model.held_object_id, 'object_1')
+                    np.testing.assert_equal(model.held_object_offset_in_ee, [0, 0, .03])

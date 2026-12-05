@@ -26,7 +26,6 @@ rrt_seed = 123456
 rrt_max_iterations = 10000
 
 [spatial_mapping]
-enabled = true
 source = "rgbd"
 max_obstacles = 64
 obstacle_representation = "reconstructed"

@@ -149,7 +149,7 @@ class GroundTruthPlanningTests(unittest.IsolatedAsyncioTestCase):
         from robot_skill_stack.world.spatial_mapping import MappingService, ObstacleExtractionSettings
         from tests.unit.test_spatial_mapping_runtime import ManualWorker, settings
         self.now = 10.2
-        self.source = MappingService(settings(enabled=True, max_frame_age=.01), worker_factory=ManualWorker,
+        self.source = MappingService(settings(max_frame_age=.01), worker_factory=ManualWorker,
             clock=lambda: self.now, obstacle_settings=ObstacleExtractionSettings())
         self.addCleanup(self.source.close)
         self.backend, self.planner = Backend(), Planner()

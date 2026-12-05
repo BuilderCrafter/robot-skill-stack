@@ -107,7 +107,7 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         from robot_skill_stack.world.spatial_mapping import SpatialMappingConfig
         view = SimpleNamespace(timestamp=1., evaluated_at=1., evidence_ttl=1., generation=0,
                                health={'fresh': True}, obstacles=SimpleNamespace(boxes=()))
-        self.source = SimpleNamespace(settings=SpatialMappingConfig(enabled=True), generation=0, snapshot=lambda: view)
+        self.source = SimpleNamespace(settings=SpatialMappingConfig(), generation=0, snapshot=lambda: view)
         def resolve():
             self.source_calls += 1
             return self.source

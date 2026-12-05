@@ -15,7 +15,7 @@ from tests.unit.test_spatial_mapping_runtime import ManualWorker, settings
 
 class FrozenRgbdCaptureTests(unittest.TestCase):
     def service(self, *, maximum=64, ttl=5., support=None, **changes):
-        values = dict(enabled=True, source='rgbd', automatic_robot_filter=True, stride=1,
+        values = dict(source='rgbd', automatic_robot_filter=True, stride=1,
             bounds_min=(-.05,-.05,.8), bounds_max=(.05,.05,1.05), voxel_size=.01,
             max_frame_age=1., stale_after=1., evidence_ttl=ttl, camera_prim_paths=('/A','/B'))
         values.update(changes)

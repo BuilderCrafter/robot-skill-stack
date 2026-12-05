@@ -122,12 +122,9 @@ async def evaluate(stage, metrics):
     with TemporaryDirectory() as directory:
         profile = Path(directory) / 'mapping.toml'
         for source in ('ground_truth', 'rgbd'):
-            settings = (f'\n[spatial_mapping]\nenabled = true\nsource = "{source}"\nupdate_hz = 2.0\n'
-                        'bounds_min = [-0.3,-0.6,-0.02]\nbounds_max = [0.85,0.6,1.12]\n')
-            if source == 'rgbd':
-                settings += ('automatic_robot_filter = true\n'
-                             'camera_prim_paths = ["/World/PerceptionCamera", "/World/PerceptionCameraSide"]\n')
-            profile.write_text(base + settings)
+            profile.write_text(base.replace('source = "rgbd"', f'source = "{source}"')
+                               .replace('[spatial_mapping]', '[spatial_mapping]\n'
+                                   'bounds_min = [-0.3,-0.6,-0.02]\nbounds_max = [0.85,0.6,1.12]'))
             bundle = await build_runtime(profile)
             service = bundle.spatial_mapping
             cameras = tuple(bundle.world_updater.provider.rig.cameras.values())
@@ -140,7 +137,18 @@ async def evaluate(stage, metrics):
                 assert count > 0
                 metrics[source + '_occupied_voxels'] = count
                 if source == 'ground_truth':
+                    from robot_skill_stack.common.types import Pose
+                    from robot_skill_stack.world.model import WorldObject
+                    from robot_skill_stack.manipulation.placement import PlacementFailureReason
+
                     assert not view.source_frames
+                    probe = WorldObject('placement_probe', size=np.full(3, .05))
+                    planner = bundle.runtime.registry.get('place').placement_planner
+                    clear = planner.evaluate(probe, Pose([.45, 0., .025]))
+                    blocked = planner.evaluate(probe, Pose([.36, -.16, .025]))
+                    metrics['gt_placement'] = dict(clear=clear.details, blocked=blocked.details)
+                    assert clear.ok and clear.details['free'] == clear.details['queried_voxels']
+                    assert blocked.failure_reason == PlacementFailureReason.TARGET_OCCUPIED
                 else:
                     await check_rgbd(bundle, metrics)
             finally:

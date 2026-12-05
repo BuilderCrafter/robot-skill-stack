@@ -1,4 +1,4 @@
-"""SDK-independent motion execution and optional occupancy source contracts."""
-from .strategy import MappingSourceProvider, MotionStrategy
+"""SDK-independent motion execution contract."""
+from .strategy import MotionStrategy
 
-__all__ = ['MotionStrategy', 'MappingSourceProvider']
+__all__ = ['MotionStrategy']

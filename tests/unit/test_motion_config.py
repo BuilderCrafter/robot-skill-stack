@@ -13,29 +13,24 @@ PROFILE = ROOT/'config/scenes/playground.toml'
 
 
 class MotionConfigTests(unittest.TestCase):
-    def load(self, section):
+    def load(self, section, source='rgbd'):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'scene.toml'
-            path.write_text(PROFILE.read_text()+'\n'+section)
+            path.write_text(PROFILE.read_text().replace('source = "rgbd"', f'source = "{source}"')+'\n'+section)
             return load_scene_config(path)
 
     def test_missing_motion_section_defaults_to_direct(self):
         self.assertEqual(self.load('').motion.strategy, 'direct')
 
-    def test_global_requires_enabled_mapping_for_either_source(self):
-        for source in ('ground_truth', 'rgbd'):
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'enabled Spatial Mapping'):
-                self.load(f'[spatial_mapping]\nsource = "{source}"\n[motion]\nstrategy = "global"')
-
     def test_gt_global_accepts_explicit_search_limits(self):
-        config = self.load('[spatial_mapping]\nenabled = true\n[motion]\nstrategy = "global"\n'
-                           'rrt_seed = 7\nrrt_max_iterations = 2000')
+        config = self.load('[motion]\nstrategy = "global"\n'
+                           'rrt_seed = 7\nrrt_max_iterations = 2000', source='ground_truth')
         self.assertEqual(config.spatial_mapping.source, 'ground_truth')
         self.assertEqual((config.motion.rrt_seed, config.motion.rrt_max_iterations), (7, 2000))
 
     def test_rgbd_global_requires_automatic_filter(self):
         base = self.load('')
-        mapping = SpatialMappingConfig(enabled=True, source='rgbd')
+        mapping = SpatialMappingConfig(source='rgbd')
         motion = MotionConfig(strategy='global')
         with self.assertRaisesRegex(ValueError, 'automatic robot self-filtering'):
             replace(base, motion=motion, spatial_mapping=mapping)

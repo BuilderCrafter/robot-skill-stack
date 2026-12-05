@@ -10,7 +10,6 @@ from robot_skill_stack.manipulation.placement import (
     PlacementFailureReason,
     PlacementPlanner,
     PlacementResult,
-    SimplePlacementPlanner,
 )
 from robot_skill_stack.runtime.skill import (
     BaseSkill,
@@ -31,7 +30,7 @@ class PlaceSkill(BaseSkill):
         self,
         backend: ManipulationBackend,
         world_model: WorldModel,
-        placement_planner: PlacementPlanner | None = None,
+        placement_planner: PlacementPlanner,
         *,
         approach_height: float = 0.10,
         retreat_height: float = 0.12,
@@ -42,7 +41,7 @@ class PlaceSkill(BaseSkill):
         self.backend = backend
         self.world_model = world_model
         self.holding = HeldState(backend, world_model)
-        self.placement_planner = placement_planner or SimplePlacementPlanner()
+        self.placement_planner = placement_planner
         self.approach_height = approach_height
         self.retreat_height = retreat_height
         self.placement_tolerance = placement_tolerance
@@ -90,7 +89,7 @@ class PlaceSkill(BaseSkill):
             )
 
         obj = self.world_model.require(object_id)
-        placement = self.placement_planner.evaluate(obj, target, self.world_model)
+        placement = self.placement_planner.evaluate(obj, target)
         if not placement.ok:
             code = (
                 FailureCode.TARGET_OCCUPIED

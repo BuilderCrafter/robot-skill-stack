@@ -85,7 +85,8 @@ def bootstrap_fixture():
         source_spec.loader.exec_module(source_factory)
         spec.loader.exec_module(m)
         cfg=load_scene_config(ROOT/'config/scenes/playground.toml')
-        cfg=replace(cfg,world=replace(cfg.world,provider='ground_truth'))
+        cfg=replace(cfg,world=replace(cfg.world,provider='ground_truth'),
+                    spatial_mapping=replace(cfg.spatial_mapping,source='ground_truth'))
         async def make_provider(config):
             camera=NS(close=Mock())
             p=NS(observe=Mock(side_effect=lambda context: ObservationBatch([ObjectObservation('cube',pose=Pose([.45,0,.025]),
@@ -194,7 +195,7 @@ class BootstrapTests(unittest.TestCase):
         async def fn(m, e):
             cfg = m.load_scene_config('x.toml')
             cfg = replace(cfg, world=replace(cfg.world, provider='perception'),
-                          spatial_mapping=replace(cfg.spatial_mapping, enabled=True, source='rgbd',
+                          spatial_mapping=replace(cfg.spatial_mapping, source='rgbd',
                               camera_prim_paths=(cfg.perception.camera_prim_path, '/Side')))
             side = Mock()
             side.close.side_effect = ValueError('detach failed')

@@ -1,6 +1,7 @@
 """Carry and place two perceived cubes, recovering from an occupied target."""
+import time
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 
@@ -22,6 +23,13 @@ async def evaluate(stage, metrics):
     UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
     UsdPhysics.MassAPI.Apply(cube.GetPrim()).CreateMassAttr(.05)
 
+    # Inside the mapping grid and outside the V1 semantic workspace (x > 0.70 m).
+    blocker = UsdGeom.Cube.Define(stage, '/World/PlacementBlock')
+    blocker.CreateSizeAttr(1.)
+    blocker.AddTranslateOp().Set(Gf.Vec3d(.755, -.10, .0225))
+    blocker.AddScaleOp().Set(Gf.Vec3f(.09, .12, .045))
+    UsdPhysics.CollisionAPI.Apply(blocker.GetPrim())
+
     bundle = await build_runtime(ROOT / 'config/scenes/playground.toml')
     try:
         model, updater, backend = bundle.world_model, bundle.world_updater, bundle.backend
@@ -33,10 +41,12 @@ async def evaluate(stage, metrics):
         ids = [min(model.visible_objects(), key=lambda o: np.linalg.norm(
             o.pose.position - body.get_world_pose()[0])).object_id for body in bodies]
         assert len(set(ids)) == 2
+        assert bundle.spatial_mapping.settings.source == 'rgbd' and bundle.spatial_mapping.settings.automatic_robot_filter
+        await until(lambda: bundle.spatial_mapping.health['fresh'], 'No fresh robot-filtered RGB-D map')
+        metrics['mapping_source'] = 'rgbd'
         metrics['objects'] = []
         execute = bundle.runtime.execute_async
-        for index, (body, object_id, target) in enumerate(zip(
-                bodies, ids, ([.48, .22, .025], [.38, .10, .025]))):
+        for index, (body, object_id, xy) in enumerate(zip(bodies, ids, ((.48, .22), (.38, .10)))):
             initial = body.get_world_pose()[0].copy()
             row = dict(id=object_id)
             metrics['objects'].append(row)
@@ -55,19 +65,36 @@ async def evaluate(stage, metrics):
             if index == 0:
                 await until(lambda: updater.health.status == 'fresh' and model.require(ids[1]).visible,
                             'Second cube unavailable for occupied placement')
+                # This part of the top face lies on the nominal sparse ray lattice.
+                blocked_center = [.755, -.07, model.require(object_id).size[2] / 2]
+                visible = model.visible_objects()
+                assert set(o.object_id for o in visible) <= set(ids)
+                assert all(np.linalg.norm(o.pose.position[:2] - blocked_center[:2]) > .10 for o in visible)
                 with ExitStack() as stack:
-                    commands = [stack.enter_context(patch.object(backend, name, wraps=getattr(backend, name)))
+                    commands = [stack.enter_context(patch.object(backend, name, new_callable=AsyncMock,
+                                                             side_effect=AssertionError('Blocked target commanded motion')))
                                 for name in ('move_to_pose_async', 'open_gripper_async',
                                              'close_gripper_async', 'home_async')]
-                    occupied = await execute('place', target=model.require(ids[1]).pose, mode='stable')
+                    occupied = await execute('place', target=Pose(blocked_center), mode='stable')
                 metrics['occupied_target'] = dict(code=getattr(occupied.failure_code, 'value', None),
-                                                 backend_commands=sum(c.call_count for c in commands))
+                                                 backend_commands=sum(c.call_count for c in commands), held_id=model.held_object_id,
+                                                 target_m=blocked_center, visible_ids=[o.object_id for o in visible],
+                                                 occupancy=occupied.details.get('placement_planner_details'))
                 assert occupied.failure_code == FailureCode.TARGET_OCCUPIED and not occupied.ok, occupied.message
                 assert not any(c.called for c in commands) and model.held_object_id == object_id
+                assert occupied.details['placement_planner_details']['occupied'] > 0
                 assert not model.held_object_uncertain and not bundle.runtime.busy
 
+            # Request floor contact for the measured held-object height.
+            target = [*xy, model.require(object_id).size[2] / 2]
+            row['target_m'] = target
             place = await execute('place', target=Pose(target), mode='stable')
-            row['place'] = place.message
+            row.update(place=place.message, occupancy=place.details.get('placement_planner_details'),
+                       release_confirmed=place.details.get('release_confirmed'),
+                       retreat_ok=place.details.get('retreat_ok'), verified=place.details.get('placement_verified'),
+                       visible_at_retreat=model.require(object_id).visible,
+                       semantic_age_s=time.monotonic() - updater.health.last_frame_at,
+                       physical_error_at_retreat_mm=1000*float(np.linalg.norm(body.get_world_pose()[0] - target)))
             assert place.ok and model.held_object_id is None, place.message
             assert backend.gripper_feedback().state == GripperState.FREE
             home = await execute('home')

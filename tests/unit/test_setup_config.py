@@ -36,6 +36,7 @@ class SetupConfigTests(unittest.TestCase):
 
     def test_ground_truth_does_not_require_camera_configuration(self):
         text = PLAYGROUND.read_text().replace('provider = "perception"', 'provider = "ground_truth"')
+        text = text.replace('source = "rgbd"', 'source = "ground_truth"')
         text = text.replace('[perception]\ncamera_prim_path = "/World/PerceptionCamera"', '')
         cfg = self.load(text)
         self.assertIsNone(cfg.perception.camera_prim_path)

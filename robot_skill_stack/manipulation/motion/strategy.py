@@ -7,13 +7,10 @@ existing backend and skill contracts; global collision validation is sampled.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, TYPE_CHECKING
+from typing import Protocol
 
 from robot_skill_stack.common.types import Pose
 from robot_skill_stack.manipulation.backend import BackendResult
-
-if TYPE_CHECKING:
-    from robot_skill_stack.world.spatial_mapping import MappingService
 
 
 class MotionStrategy(Protocol):
@@ -30,7 +27,3 @@ class MotionStrategy(Protocol):
         grasp_check: Callable[[], BackendResult | None] | None = None,
     ) -> BackendResult:
         ...
-
-
-# The backend is constructed before the observation runtime binds its mapping service.
-MappingSourceProvider = Callable[[], 'MappingService | None']

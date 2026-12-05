@@ -15,7 +15,7 @@ from robot_skill_stack.integrations.isaac.observation_runtime import Observation
 from robot_skill_stack.integrations.isaac.runtime_lifecycle import construct_world_deferred
 from robot_skill_stack.integrations.isaac.world.factory import create_source
 from robot_skill_stack.manipulation.grasping import SimplePrimitiveGraspPlanner
-from robot_skill_stack.manipulation.placement import SimplePlacementPlanner
+from robot_skill_stack.manipulation.placement import OccupancyPlacementPlanner
 from robot_skill_stack.manipulation.skills.home import HomeSkill
 from robot_skill_stack.manipulation.skills.move_to_pose import MoveToPoseSkill
 from robot_skill_stack.manipulation.skills.pick import PickSkill
@@ -44,7 +44,7 @@ class IsaacRuntimeBundle:
     _closed: bool = field(default=False, init=False, repr=False)
 
     @property
-    def spatial_mapping(self) -> MappingService | None:
+    def spatial_mapping(self) -> MappingService:
         return self.observation_runtime.spatial_mapping
 
     @property
@@ -71,7 +71,7 @@ _BUILDING = False
 
 def _validate_environment(config: SceneConfig):
     if (config.world.provider in ("perception", "multi_view") or
-            (config.spatial_mapping.enabled and config.spatial_mapping.source == 'rgbd')):
+            config.spatial_mapping.source == 'rgbd'):
         major = int(np.__version__.split(".", 1)[0])
         if major >= 2:
             raise RuntimeError(
@@ -128,7 +128,7 @@ async def _build_runtime(
     backend = None
     try:
         # Capture Home before initializing mapping. Global motion resolves the service at request time.
-        mapping_source_provider = (lambda: observations.spatial_mapping) if config.spatial_mapping.enabled else None
+        mapping_source_provider = lambda: observations.spatial_mapping
         backend, gripper = create_backend(world, robot, config.robot,
             motion=config.motion, mapping_source_provider=mapping_source_provider)
         planner = SimplePrimitiveGraspPlanner(
@@ -142,7 +142,7 @@ async def _build_runtime(
         registry = SkillRegistry()
         registry.register(MoveToPoseSkill(backend, model))
         registry.register(HomeSkill(backend, model))
-        placement_planner = SimplePlacementPlanner(clearance=0.005)
+        placement_planner = OccupancyPlacementPlanner(mapping_source_provider)
 
         registry.register(PickSkill(backend, model, planner))
         registry.register(PlaceSkill(backend, model, placement_planner))
