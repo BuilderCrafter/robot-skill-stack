@@ -6,7 +6,7 @@ The production composition is:
 GUI / Behavior Trees
   → RobotRuntime → registered skills → ManipulationBackend → MotionStrategy
 Semantic observations → WorldModelUpdater → WorldModel → skills / GUI
-Independent spatial observations → MappingService → immutable MappingReadView
+GT or RGB-D observations → MappingService → MappingReadView with obstacle boxes → GlobalRrtStrategy
 ```
 
 `common`, `runtime`, `world`, `manipulation` and `orchestration`
@@ -40,9 +40,10 @@ Franka-specific joint mapping lives in the Isaac motion adapter; generic route
 validation accepts explicit named joints.
 
 Static global motion uses `GlobalRrtStrategy` and `LulaGlobalPlanner`, with ordinary
-Lula IK, static-world capture, enhanced/stock model selection, joint/route/spline
+Lula IK, one pinned mapping publication, enhanced/stock model selection, joint/route/spline
 validation, tracking checks, terminal settling and final hold. Planner resources
-close in the existing cleanup path. GT planning does not require Spatial Mapping.
+close in the existing cleanup path. Ground-truth global motion uses the occupied
+cuboids from the configured mapping workspace.
 The optional reactive obstacle strategy and registry are retired. Direct RMPflow
 continues to use its ordinary controller.
 
@@ -66,9 +67,9 @@ extraction and optional measured-box qualification run in the existing mapping
 worker. No standalone synchronous mapping factory or second mapping pipeline is
 used by the GUI/runtime.
 
-## Frozen RGB-D global source
+## RGB-D global planning
 
-`frozen_rgbd` requires the enhanced model and enabled RGB-D mapping with automatic
+RGB-D global planning requires the enhanced model and enabled mapping with automatic
 robot filtering. Reconstructed mode waits cooperatively, within the existing
 five-second admission deadline, for the first new accepted publication. It then
 captures once with the original strict one-second freshness check. It does not

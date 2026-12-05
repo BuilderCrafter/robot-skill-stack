@@ -68,12 +68,9 @@ class GroundTruthConfig:
 @dataclass(frozen=True)
 class MotionConfig:
     strategy: str = 'direct'
-    max_obstacles: int = 64
     rrt_seed: int = 123456
     rrt_max_iterations: int = 10000
     global_collision_model: str = 'stock'
-    global_obstacle_source: str = 'static'
-    global_rgbd_representation: str = 'occupied'
 
     def __post_init__(self):
         if not isinstance(self.strategy, str):
@@ -84,8 +81,6 @@ class MotionConfig:
         if self.strategy not in ('direct', 'global'):
             raise ValueError(f'Unknown motion strategy {self.strategy!r}; '
                              'supported strategies: direct, global')
-        if type(self.max_obstacles) is not int or not 1 <= self.max_obstacles <= 128:
-            raise ValueError('motion.max_obstacles must be an integer between 1 and 128')
         if type(self.rrt_seed) is not int or not 1 <= self.rrt_seed <= 2**31-1:
             raise ValueError('motion.rrt_seed must be an integer between 1 and 2147483647')
         if type(self.rrt_max_iterations) is not int or not 1 <= self.rrt_max_iterations <= 50000:
@@ -93,18 +88,6 @@ class MotionConfig:
         if (not isinstance(self.global_collision_model, str)
                 or self.global_collision_model not in ('stock', 'enhanced')):
             raise ValueError("motion.global_collision_model must be 'stock' or 'enhanced'")
-        if (not isinstance(self.global_obstacle_source, str)
-                or self.global_obstacle_source not in ('static', 'frozen_rgbd')):
-            raise ValueError("motion.global_obstacle_source must be 'static' or 'frozen_rgbd'")
-        if (self.strategy == 'global' and self.global_obstacle_source == 'frozen_rgbd'
-                and self.global_collision_model != 'enhanced'):
-            raise ValueError('Frozen RGB-D global motion requires the enhanced collision model')
-        if self.global_rgbd_representation not in ('occupied', 'reconstructed'):
-            raise ValueError("motion.global_rgbd_representation must be 'occupied' or 'reconstructed'")
-        if self.global_rgbd_representation == 'reconstructed' and (
-                self.strategy != 'global' or self.global_obstacle_source != 'frozen_rgbd'
-                or self.max_obstacles != 64):
-            raise ValueError('Reconstructed RGB-D requires global frozen_rgbd with the 64-proxy budget')
 
 
 @dataclass(frozen=True)
@@ -119,13 +102,14 @@ class SceneConfig:
     motion: MotionConfig = field(default_factory=MotionConfig)
 
     def __post_init__(self):
-        if self.motion.strategy == 'global' and self.motion.global_obstacle_source == 'frozen_rgbd':
+        if self.motion.strategy == 'global':
             if not self.spatial_mapping.enabled:
-                raise ValueError('Frozen RGB-D global motion requires enabled Spatial Mapping')
-            if self.spatial_mapping.source != 'rgbd':
-                raise ValueError('Frozen RGB-D global motion requires the rgbd mapping source')
-            if not self.spatial_mapping.automatic_robot_filter:
-                raise ValueError('Frozen RGB-D global motion requires automatic robot self-filtering')
+                raise ValueError('Global motion requires enabled Spatial Mapping')
+            if self.spatial_mapping.source == 'rgbd':
+                if self.motion.global_collision_model != 'enhanced':
+                    raise ValueError('RGB-D global motion requires the enhanced collision model')
+                if not self.spatial_mapping.automatic_robot_filter:
+                    raise ValueError('RGB-D global motion requires automatic robot self-filtering')
 
 
 def load_scene_config(path: str | Path) -> SceneConfig:

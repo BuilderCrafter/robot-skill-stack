@@ -5,9 +5,8 @@ Behavior Trees, RGB-D perception, cached semantic observations, spatial occupanc
 mapping and optional Lula RRT global planning.
 
 MoveToPose, Home, Pick and Place retain the direct RMPflow manipulation baseline.
-Static ground-truth global RRT is independently selectable. Frozen RGB-D global
-RRT supports occupied-cell proxies and optional measured-box reconstruction; it
-is experimental, opt-in and can refuse incomplete or stale observations.
+Global RRT plans against one spatial-mapping publication from ground truth or
+RGB-D. RGB-D also supports experimental measured-box reconstruction.
 
 ## Quick start
 
@@ -33,30 +32,32 @@ the [demo setup](docs/multiview_perception_final.md) gives the matching scene.
 ## Motion options
 
 Direct RMPflow remains the default and the complete Pick/Place baseline.
-For independently selectable static GT global planning:
+For ground-truth global planning, enable the mapping worker in the scene profile.
 
 ```toml
 [motion]
 strategy = "global"
 global_collision_model = "enhanced"
-global_obstacle_source = "static"
+
+[spatial_mapping]
+enabled = true
+source = "ground_truth"
 ```
 
-The nominal reconstructed RGB-D option uses:
+For the reconstructed RGB-D demo, use the same motion settings with this mapping
+selection and the camera and workspace settings in the [nominal profile](tests/fixtures/global_rgbd_partial.toml).
 
 ```toml
-[motion]
-strategy = "global"
-global_collision_model = "enhanced"
-global_obstacle_source = "frozen_rgbd"
-global_rgbd_representation = "reconstructed"
+[spatial_mapping]
+enabled = true
+source = "rgbd"
+automatic_robot_filter = true
+obstacle_representation = "reconstructed"
 max_obstacles = 64
 ```
 
-It additionally requires enabled `rgbd` Spatial Mapping with automatic robot
-self-filtering. `occupied` remains available. Reconstruction preserves the entire
-original selected occupied union, protected floor evidence and the 64-proxy bound.
-It never imports GT obstacle geometry. Refusals have no automatic GT/direct fallback.
+Both sources use bounded workspace occupancy. Reconstruction preserves selected
+occupied cells, observed floor boxes and the 64-box budget.
 Global motion retains intended-contact/carrying restrictions; use direct for
 ordinary manipulation. See [global planning](docs/motion_planning.md) for limits.
 

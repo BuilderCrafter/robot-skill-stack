@@ -80,17 +80,19 @@ normal Pick/Place behavior. For static GT global RRT:
 [motion]
 strategy = "global"
 global_collision_model = "enhanced"
-global_obstacle_source = "static"
 rrt_seed = 123456
 rrt_max_iterations = 10000
+
+[spatial_mapping]
+enabled = true
+source = "ground_truth"
 ```
 
-GT global planning does not require mapping. For reconstructed RGB-D, select
-`global_obstacle_source = "frozen_rgbd"`,
-`global_rgbd_representation = "reconstructed"` and `max_obstacles = 64` in that
-motion section. Enable RGB-D Spatial Mapping with `automatic_robot_filter = true`.
-The enhanced model is required. The original `occupied` representation remains
-available and is the default. Reconstructed mode requires exactly 64 as its bound.
+Global RRT requires enabled spatial mapping. Select `source = "rgbd"` and
+`automatic_robot_filter = true` for camera-derived obstacles with the enhanced
+collision model. In either source, `obstacle_representation = "occupied"` uses
+the selected voxels. Its `max_obstacles` budget defaults to 64 and accepts 1–128.
+RGB-D also supports `obstacle_representation = "reconstructed"` with exactly 64.
 
 All source freshness, generation, calibration, robot-filter, FREE-evidence,
 geometry-qualification, floor and occupied-union checks remain active. Mapping

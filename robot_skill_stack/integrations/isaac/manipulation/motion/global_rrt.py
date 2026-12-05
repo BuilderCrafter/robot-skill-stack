@@ -12,17 +12,17 @@ import numpy as np
 
 from robot_skill_stack.common.types import GripperState, Pose
 from robot_skill_stack.manipulation.backend import BackendResult
-from robot_skill_stack.manipulation.motion import MappingSource, MappingSourceProvider
+from robot_skill_stack.manipulation.motion import MappingSourceProvider
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, simulation_progress
-from .collision_model import load_enhanced_collision_model, validate_model_selection
+from .collision_model import EnhancedCollisionModel, load_enhanced_collision_model, validate_model_selection
 from .franka_joints import map_arm_joints
-from .frozen_rgbd import capture_frozen_rgbd_world
+from .frozen_rgbd import capture_mapping_world
 from .lula_global import LulaGlobalPlanner
-from .static_world import StaticWorldSnapshot, capture_static_world
+from .static_world import StaticWorldSnapshot
 
 if TYPE_CHECKING:
     from isaacsim.core.utils.types import ArticulationAction
-    from robot_skill_stack.world.spatial_mapping import MappingReadView
+    from robot_skill_stack.world.spatial_mapping import MappingReadView, MappingService
     from ..franka_backend import IsaacFrankaBackend
 
 
@@ -31,15 +31,11 @@ def _action(**kwargs) -> ArticulationAction:
     return ArticulationAction(**kwargs)
 
 
-def _snapshot(backend: IsaacFrankaBackend) -> StaticWorldSnapshot:
-    return capture_static_world(robot_prim_path=backend.robot.prim_path)
-
-
 class GlobalRrtStrategy:
     """Plan against one frozen world and follow the validated trajectory on Kit.
 
     Live mapping can publish throughout execution. The trace retains the exact
-    planning snapshot and, for RGB-D, its original camera publication.
+    planning snapshot and its original mapping publication.
     """
     supports_contact_motion = False
     tracking_limit_rad = .15
@@ -52,29 +48,15 @@ class GlobalRrtStrategy:
 
     def __init__(
         self, backend: IsaacFrankaBackend, *, seed: int = 123456, max_iterations: int = 10000,
-        collision_model: str = 'stock', obstacle_source: str = 'static',
-        mapping_source_provider: MappingSourceProvider | None = None, max_obstacles: int = 64,
-        rgbd_representation: str = 'occupied',
+        mapping_source_provider: MappingSourceProvider, collision_model: str = 'stock',
         planner_factory: Callable[..., LulaGlobalPlanner] = LulaGlobalPlanner,
-        world_capture: Callable[[IsaacFrankaBackend], StaticWorldSnapshot] = _snapshot,
-        rgbd_world_capture: Callable[..., tuple[StaticWorldSnapshot, MappingReadView]] = capture_frozen_rgbd_world,
+        world_capture: Callable[[IsaacFrankaBackend, MappingService], tuple[StaticWorldSnapshot, MappingReadView]] = capture_mapping_world,
         action_factory: Callable[..., ArticulationAction] = _action, clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._backend = backend
         self.seed, self.max_iterations = seed, max_iterations
         self.collision_model = validate_model_selection(collision_model)
-        if not isinstance(obstacle_source, str) or obstacle_source not in ('static', 'frozen_rgbd'):
-            raise ValueError("global obstacle_source must be 'static' or 'frozen_rgbd'")
-        if obstacle_source == 'frozen_rgbd' and self.collision_model != 'enhanced':
-            raise ValueError('Frozen RGB-D global motion requires the enhanced collision model')
-        if type(max_obstacles) is not int or not 1 <= max_obstacles <= 128:
-            raise ValueError('global max_obstacles must be an integer between 1 and 128')
-        self.obstacle_source, self.max_obstacles = obstacle_source, max_obstacles
-        if rgbd_representation not in ('occupied', 'reconstructed') or (
-                rgbd_representation == 'reconstructed' and (obstacle_source != 'frozen_rgbd' or max_obstacles != 64)):
-            raise ValueError('Invalid RGB-D representation/source/budget')
-        self.rgbd_representation = rgbd_representation
-        self._mapping_source_provider, self._rgbd_world_capture = mapping_source_provider, rgbd_world_capture
+        self._mapping_source_provider = mapping_source_provider
         self._planner_factory, self._world_capture = planner_factory, world_capture
         self._action, self._clock = action_factory, clock
         self._owner, self._closed, self._epoch = threading.get_ident(), False, 0
@@ -88,79 +70,88 @@ class GlobalRrtStrategy:
     def diagnostics(self) -> dict[str, object]:
         return dict(self._details, state=self._state, closed=self._closed,
                     motion_strategy="global", seed=self.seed, max_iterations=self.max_iterations,
-                    global_collision_model=self.collision_model, global_obstacle_source=self.obstacle_source,
-                    global_rgbd_representation=self.rgbd_representation)
+                    global_collision_model=self.collision_model)
 
-    @property
-    def mapping_source_provider(self) -> MappingSourceProvider | None:
-        return self._mapping_source_provider
-
-    async def _await_rgbd_source(self, epoch: int) -> tuple[MappingSource, tuple[int, int, float]]:
+    async def _await_publication(self, source: MappingService, epoch: int) -> tuple[int, int, float]:
         """Bind the first new accepted publication by generation, revision and acquisition time."""
         started = self._clock()
         audit = {}
-        self._details['rgbd_source_admission'] = audit
+        self._details['mapping_source_admission'] = audit
         try:
-            source = self._mapping_source_provider()
             generation = source.generation
             health = source.health
             initial_publications, initial_failures = health['published'], health['failures']
             while True:
                 self._live(epoch)
+                if self._mapping_source_provider() is not source:
+                    raise PlanningFailure('planning_source_changed', 'Mapping service changed during admission.')
                 health = source.health
                 if source.generation != generation or health['published'] < initial_publications:
                     raise PlanningFailure('planning_source_generation_changed',
-                        'RGB-D mapping changed generation while awaiting a source.')
+                        'Mapping changed generation while awaiting a source.')
                 if (health.get('closed') or health.get('status') == 'error'
                         or health['failures'] != initial_failures):
                     raise PlanningFailure('planning_source_unavailable',
-                        'RGB-D mapping became unavailable during source admission.')
+                        'Mapping became unavailable during source admission.')
                 remaining = 5.-(self._clock()-started)
                 if remaining <= 0:
                     raise PlanningFailure('planning_source_timeout',
-                        'No new accepted RGB-D publication within five seconds.')
+                        'No new accepted mapping publication within five seconds.')
                 if health['published'] > initial_publications:
                     if health['published'] != initial_publications+1 or health.get('fresh') is not True:
                         raise PlanningFailure('planning_source_changed',
-                            'The first new RGB-D publication is no longer uniquely usable.')
+                            'The first new mapping publication is no longer uniquely usable.')
                     view = source.snapshot()
                     identity = (view.generation, view.revision, view.timestamp)
                     if view.generation != generation:
                         raise PlanningFailure('planning_source_generation_changed',
-                            'RGB-D mapping changed generation during source selection.')
+                            'Mapping changed generation during source selection.')
                     audit['selected_identity'] = identity
-                    return source, identity
+                    return identity
                 try:
                     async with asyncio.timeout(remaining):
                         await self._backend._next_update()
                 except asyncio.TimeoutError as error:
                     raise PlanningFailure('planning_source_timeout',
-                        'No new accepted RGB-D publication within five seconds.') from error
+                        'No new accepted mapping publication within five seconds.') from error
         except PlanningFailure:
             raise
         except Exception as error:
             raise PlanningFailure('planning_source_unavailable',
-                f'RGB-D source admission failed: {type(error).__name__}: {error}') from error
+                f'Mapping source admission failed: {type(error).__name__}: {error}') from error
         finally:
             audit['wait_seconds'] = self._clock()-started
 
-    def _capture_world(self, admitted: tuple[MappingSource, tuple[int, int, float]] | None) -> StaticWorldSnapshot:
+    async def _planning_world(self, epoch: int, model: EnhancedCollisionModel | None) -> StaticWorldSnapshot:
+        """Resolve the late-bound service and pin one publication before planning."""
+        try:
+            source = self._mapping_source_provider()
+        except Exception as error:
+            raise PlanningFailure('planning_source_unavailable', f'Cannot access Spatial Mapping: {error}') from error
+        if source is None:
+            raise PlanningFailure('planning_source_unavailable', 'Spatial Mapping is unavailable')
+        settings = source.settings
+        if settings.source == 'rgbd' and model is None:
+            raise PlanningFailure('planning_source_unavailable', 'RGB-D planning requires the enhanced collision model')
+        expected = None
+        if (settings.obstacle_representation == 'reconstructed'
+                or (settings.source == 'ground_truth' and source.snapshot().timestamp is None)):
+            self._state = 'waiting_for_mapping'
+            expected = await self._await_publication(source, epoch)
+            self._live(epoch)
+            if self._backend.gripper_feedback().state != GripperState.FREE:
+                raise PlanningFailure('unsupported_payload', 'Grasp state changed during mapping source admission.')
+            if model is not None:
+                self._details['gripper_contract'] = model.check_gripper(self._backend.robot)
+            if self._mapping_source_provider() is not source:
+                raise PlanningFailure('planning_source_changed', 'Mapping service changed after admission.')
+        self._state = "capturing_world"
         self._details['planning_source_captures'] += 1
-        if self.obstacle_source == 'static':
-            return self._world_capture(self._backend)
-        provider, expected = self._mapping_source_provider, None
-        if admitted is not None:
-            source, expected = admitted
-            if provider() is not source:
-                raise PlanningFailure('planning_source_changed', 'RGB-D mapping service changed during admission.')
-            provider = lambda: source
-        snapshot, view = self._rgbd_world_capture(self._backend, provider,
-            max_obstacles=self.max_obstacles,
-            **({'representation':'reconstructed'} if self.rgbd_representation == 'reconstructed' else {}))
+        snapshot, view = self._world_capture(self._backend, source)
         if expected is not None and (view.generation, view.revision, view.timestamp) != expected:
-            raise PlanningFailure('planning_source_changed', 'RGB-D publication changed after source admission.')
-        self.last_plan_trace['frozen_rgbd'] = view
-        self._details['planning_source'] = snapshot.source_metadata
+            raise PlanningFailure('planning_source_changed', 'Mapping publication changed after admission.')
+        self.last_plan_trace['mapping'] = view
+        self.last_plan_trace["snapshot"] = snapshot
         return snapshot
 
     def _assert_owner(self) -> None:
@@ -220,17 +211,7 @@ class GlobalRrtStrategy:
             if self.collision_model == 'enhanced':
                 model = load_enhanced_collision_model()
                 self._details['gripper_contract'] = model.check_gripper(backend.robot)
-            admitted = None
-            if self.rgbd_representation == 'reconstructed':
-                self._state = 'waiting_for_rgbd'
-                admitted = await self._await_rgbd_source(epoch)
-                self._live(epoch)
-                if backend.gripper_feedback().state != GripperState.FREE:
-                    raise PlanningFailure('unsupported_payload', 'Grasp state changed during RGB-D source admission.')
-                self._details['gripper_contract'] = model.check_gripper(backend.robot)
-            self._state = "capturing_world"
-            snapshot = self._capture_world(admitted)
-            self.last_plan_trace["snapshot"] = snapshot
+            snapshot = await self._planning_world(epoch, model)
             self._live(epoch)
             model_options = {} if model is None else dict(collision_model=self.collision_model)
             planner = self._planner_factory(backend, seed=self.seed, max_iterations=self.max_iterations,

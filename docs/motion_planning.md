@@ -1,16 +1,18 @@
 # Motion planning
 
-Direct RMPflow is the default and preserves ordinary manipulation. Static GT
-Lula RRT is the validated global option. Frozen RGB-D RRT is experimental and
-explicitly selected at initialization; it uses the same planner and executor.
+Direct RMPflow is the default for manipulation. Global RRT freezes one spatial
+mapping publication per request. Both ground truth and RGB-D use the same Lula
+planner and executor.
 
 ## Configuration
 
-For static GT, set `[motion]` to `strategy = "global"`,
-`global_collision_model = "enhanced"`, `global_obstacle_source = "static"`.
-This option works independently of mapping. The stock model remains available;
-the enhanced YAML/JSON resources are under `config/motion/` and retain their
-validated Franka geometry/finger contract.
+For ground truth, enable `[spatial_mapping]` with `source = "ground_truth"`
+and set `[motion].strategy = "global"`. Both stock and enhanced Franka models
+are supported. The worker rasterizes the configured workspace, excludes the
+robot subtree and publishes selected occupied cuboids. Obstacles can be clipped
+at the bounds or omitted by occupancy filtering and the selection budget.
+An accepted empty packet leaves the physical floor as the only obstacle.
+Before the first GT publication, the request waits for up to five seconds.
 
 For RGB-D:
 
@@ -18,13 +20,12 @@ For RGB-D:
 [motion]
 strategy = "global"
 global_collision_model = "enhanced"
-global_obstacle_source = "frozen_rgbd"
-global_rgbd_representation = "reconstructed"
-max_obstacles = 64
 
 [spatial_mapping]
 enabled = true
 source = "rgbd"
+obstacle_representation = "reconstructed"
+max_obstacles = 64
 automatic_robot_filter = true
 update_hz = 2.0
 stale_after = 1.0
@@ -82,9 +83,9 @@ RRT detours and actual motion. This is not general scene reliability:
 - Mapping throughput and freshness headroom remain limited.
 - Later observations in a persistent session may refuse a return movement.
 
-Use GT as the primary demonstration. RGB-D remains a secondary experimental
-candidate. Native acceptance retains an independent sampled cooked-geometry veto
-before execution; GT reference geometry is confined to that test evaluator.
+Earlier native GT results used exact colliders. Representative native validation
+of voxel-based GT planning is scheduled after Phase 2. The native acceptance
+harness can veto execution using an independent sampled cooked-geometry check.
 No sampled result certifies continuous swept safety, arbitrary obstacles or payloads.
 
 Run the sequential native checks with

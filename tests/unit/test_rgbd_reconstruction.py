@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from robot_skill_stack.world.spatial_mapping import reconstruction as rec
+from robot_skill_stack.world.spatial_mapping import ObstacleBox, reconstruction as rec
 from robot_skill_stack.world.spatial_mapping import box_geometry
 from robot_skill_stack.world.common.camera import DepthFrame
 
@@ -21,12 +21,12 @@ def model(center=(0.,0.,.2), dimensions=(.14,.06,.6), yaw=0.):
 
 
 def fixture(models=None, reason=None):
-    boxes = tuple(NS(id=name,center=center,dimensions=dimensions) for name,center,dimensions in (
+    boxes = tuple(ObstacleBox(name,center,dimensions,15.) for name,center,dimensions in (
         ('floor',(0.,0.,-.005),(.01,.01,.01)),
         ('inside',(0.,0.,.2),(.01,.01,.01)),
         ('partial',(.04,.04,.2),(.04,.04,.04)),
         ('outside',(.5,0.,.2),(.01,.01,.01))))
-    return NS(generation=2,revision=3,spec=NS(voxel_size=.01),
+    return NS(generation=2,revision=3,timestamp=10.,evidence_ttl=5.,spec=NS(voxel_size=.01),
         inferred=rec.InferredGeometry((model(yaw=math.pi/4),) if models is None else models,reason),
         obstacles=NS(boxes=boxes,support_plane_z=0.))
 
@@ -62,17 +62,16 @@ def observations():
 class AssemblyTests(unittest.TestCase):
     def test_yaw_geometry_and_full_corner_containment_preserve_floor_and_partial_cells(self):
         frozen = fixture()
-        descriptors = rec.combine(frozen)
-        inferred = descriptors[0]
-        self.assertEqual(inferred['path'],'/__rgbd_inferred__/2/3/0')
-        np.testing.assert_allclose(inferred['position'],(0.,0.,.2))
-        np.testing.assert_allclose(inferred['dimensions'],(.14,.06,.6))
-        np.testing.assert_allclose(inferred['orientation'],(math.cos(math.pi/8),0,0,math.sin(math.pi/8)))
-        self.assertEqual(inferred['source_kind'],'rgbd_inferred_box')
-        self.assertEqual([d['path'] for d in descriptors[1:]],
-                         ['/__rgbd_occupied__/'+name for name in ('floor','partial','outside')])
-        for descriptor,box in zip(descriptors[1:],(frozen.obstacles.boxes[i] for i in (0,2,3))):
-            self.assertEqual((descriptor['position'],descriptor['dimensions']),(box.center,box.dimensions))
+        inferred, *kept = rec.combine(frozen)
+        self.assertIsInstance(inferred, ObstacleBox)
+        self.assertEqual(inferred.id, 'inferred:2:3:0')
+        self.assertEqual(inferred.expires_at, 15.)
+        np.testing.assert_allclose(inferred.center, (0.,0.,.2))
+        np.testing.assert_allclose(inferred.dimensions, (.14,.06,.6))
+        np.testing.assert_allclose(inferred.orientation, (math.cos(math.pi/8),0,0,math.sin(math.pi/8)))
+        self.assertEqual(kept, [frozen.obstacles.boxes[i] for i in (0,2,3)])
+        for box in kept:
+            self.assertEqual(box.orientation, (1.,0.,0.,0.))
 
     def test_absent_or_unusable_reconstruction_refuses_but_empty_retains_all_cuboids(self):
         frozen = fixture(reason='unsupported_hidden_bound')
@@ -82,8 +81,7 @@ class AssemblyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'No inferred geometry'):
             rec.combine(frozen)
         frozen = fixture(models=())
-        self.assertEqual([d['path'] for d in rec.combine(frozen)],
-                         ['/__rgbd_occupied__/'+box.id for box in frozen.obstacles.boxes])
+        self.assertEqual(rec.combine(frozen), list(frozen.obstacles.boxes))
 
     def test_combined_camera_proxy_budget_is_64(self):
         frozen = fixture()
@@ -127,30 +125,33 @@ class PublicationTests(unittest.TestCase):
         from tests.unit.test_frozen_rgbd_world import FrozenRgbdCaptureTests
         from tests.unit.test_global_frozen_rgbd_v5 import support
         from robot_skill_stack.runtime.process_worker import _TransportPickler
-        from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_frozen_rgbd_world
+        from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_mapping_world
         fixture = FrozenRgbdCaptureTests()
         source = fixture.prepared(support=0.)
         self.addCleanup(fixture.doCleanups)
         source._processor._reconstruction_scene = NS()
-        geometry = model(center=(0,0,1),dimensions=(.5,.5,.5))
+        geometry = model(center=(0,0,1),dimensions=(.5,.5,.5),yaw=.35)
         with patch.object(box_geometry,'reconstruct',return_value=((geometry,),None)):
             result = fixture.publish(source,3,100.15)
         stream = io.BytesIO()
         _TransportPickler(stream,protocol=5).dump(result)
         np.testing.assert_array_equal(pickle.loads(stream.getvalue()).inferred.models[0]['center'],geometry['center'])
-        capture = lambda **options: capture_frozen_rgbd_world(None,lambda:source,
-            support_capture=lambda *a,**k:support(),**options)
-        occupied,old = capture()
-        inferred,new = capture(representation='reconstructed')
+        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
+                   return_value=support()):
+            backend = NS(robot=NS(prim_path='/Franka'))
+            occupied, old = capture_mapping_world(backend, source)
+            source.settings = replace(source.settings, obstacle_representation='reconstructed')
+            inferred, new = capture_mapping_world(backend, source)
         self.assertIs(new.inferred,result.inferred)
         self.assertIs(old._snapshot,new._snapshot)
         self.assertEqual(new.timestamp,100.15)
         self.assertEqual(new.source_frames[0]['token'],(3,3*.1))
         self.assertEqual(inferred.obstacles[0],occupied.obstacles[0])
-        self.assertTrue(all(o.source_kind!='rgbd_inferred_box' for o in occupied.obstacles))
-        box, = (o for o in inferred.obstacles if o.source_kind=='rgbd_inferred_box')
+        self.assertEqual(len(occupied.obstacles), 1 + len(old.obstacles.boxes))
+        _, box = inferred.obstacles
         np.testing.assert_array_equal(box.position,geometry['center'])
         np.testing.assert_array_equal(box.dimensions,geometry['dimensions'])
+        np.testing.assert_allclose(box.orientation, (math.cos(.35/2), 0., 0., math.sin(.35/2)))
 
 
 if __name__ == '__main__':

@@ -3,12 +3,12 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import patch
 
 from robot_skill_stack.common.types import Pose
 from robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt import GlobalRrtStrategy
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
-from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_frozen_rgbd_world
+from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import capture_mapping_world
 from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.spatial_mapping.reconstruction import InferredGeometry
 from tests.unit import test_frozen_rgbd_world as frozen_tests
@@ -19,21 +19,25 @@ from tests.unit.test_rgbd_reconstruction import model
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.fixture=frozen_tests.FrozenRgbdCaptureTests();self.source=self.fixture.prepared(support=0.)
+        self.fixture=frozen_tests.FrozenRgbdCaptureTests();self.source=self.fixture.prepared(support=0., obstacle_representation='reconstructed')
         self.addCleanup(self.fixture.doCleanups)
         self.current=self.source;self.number=2;self.attach()
         self.backend=Backend();self.backend.robot.q[[0,8]]=.003
         self.planner=Planner();self.planner.diagnostics['sdk_configuration_sha256']={
             'robot_description_path':load_enhanced_collision_model().descriptor_sha256}
         self.factories=[];self.captures=[]
-        def capture(backend,provider,**options):
+        floor = patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
+                      return_value=support())
+        floor.start()
+        self.addCleanup(floor.stop)
+        def capture(backend,source):
             self.assertFalse(self.backend.robot.actions)
-            self.captures.append((backend.updates, provider()))
-            return capture_frozen_rgbd_world(backend,provider,support_capture=lambda *a,**k:support(),**options)
+            self.captures.append((backend.updates, source))
+            return capture_mapping_world(backend,source)
         def factory(*a,**k):self.factories.append(True);return self.planner
-        self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',obstacle_source='frozen_rgbd',
-            rgbd_representation='reconstructed',mapping_source_provider=lambda:self.current,
-            rgbd_world_capture=capture,planner_factory=factory,action_factory=lambda **k:NS(**k),
+        self.strategy=GlobalRrtStrategy(self.backend,collision_model='enhanced',
+            mapping_source_provider=lambda:self.current,
+            world_capture=capture,planner_factory=factory,action_factory=lambda **k:NS(**k),
             clock=lambda:self.fixture.clock[0])
         self.addCleanup(self.strategy.close)
         self.target=Pose([.1,0,0],[1.,0,0,0])
@@ -51,7 +55,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     def update(self,backend):
         self.fixture.clock[0]+=.1
-        if self.strategy._state=='waiting_for_rgbd':
+        if self.strategy._state=='waiting_for_mapping':
             self.assertFalse(backend.robot.actions)
             self.publish()
 
@@ -65,9 +69,9 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         initial=self.source.snapshot();self.assertTrue(initial.health['fresh'])
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
-        frozen = self.strategy.last_plan_trace['frozen_rgbd']
+        frozen = self.strategy.last_plan_trace['mapping']
         self.assertEqual((frozen.generation, frozen.revision), (initial.generation, initial.revision+1))
-        self.assertEqual(result.details['rgbd_source_admission']['selected_identity'],
+        self.assertEqual(result.details['mapping_source_admission']['selected_identity'],
                          (frozen.generation, frozen.revision, frozen.timestamp))
         self.assertEqual(self.captures, [(1, self.source)])
         self.assertEqual(result.details['planning_source_captures'],1)
@@ -77,7 +81,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         old=self.source.snapshot();self.fixture.clock[0]+=2.
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
-        frozen=self.strategy.last_plan_trace['frozen_rgbd']
+        frozen=self.strategy.last_plan_trace['mapping']
         self.assertNotEqual(frozen.timestamp,old.timestamp)
         self.assertEqual(old.timestamp,100.1)
         self.assertLess(frozen.evaluated_at-frozen.timestamp,1.)
@@ -85,7 +89,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_publication_times_out_without_capture_planner_or_commands(self):
         self.backend.on_update=lambda backend:self.fixture.clock.__setitem__(0,self.fixture.clock[0]+1.)
         result=await self.failed('planning_source_timeout')
-        self.assertFalse(self.captures);self.assertGreaterEqual(result.details['rgbd_source_admission']['wait_seconds'],5.)
+        self.assertFalse(self.captures);self.assertGreaterEqual(result.details['mapping_source_admission']['wait_seconds'],5.)
 
     async def test_stalled_update_is_bounded_by_async_timeout(self):
         values=iter([0.,4.99,5.01])
@@ -152,18 +156,18 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.source.health['published'],3)
 
     async def test_selected_publication_expiring_during_capture_is_not_retried(self):
-        original=self.strategy._rgbd_world_capture
+        original=self.strategy._world_capture
         def expired(*a,**k):self.fixture.clock[0]+=1.1;return original(*a,**k)
-        self.strategy._rgbd_world_capture=expired
+        self.strategy._world_capture=expired
         await self.failed('planning_source_stale')
         self.assertEqual(len(self.captures),1)
 
     async def test_service_or_identity_substitution_cannot_cross_admission(self):
-        original=self.strategy._rgbd_world_capture
+        original=self.strategy._world_capture
         def mismatch(*a,**k):
             snapshot,frozen=original(*a,**k)
             return snapshot,NS(generation=frozen.generation,revision=frozen.revision+1,timestamp=frozen.timestamp)
-        self.strategy._rgbd_world_capture=mismatch
+        self.strategy._world_capture=mismatch
         await self.failed('planning_source_changed')
         self.assertEqual(len(self.captures),1)
 
@@ -179,16 +183,12 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         await self.failed('planning_source_changed')
         self.assertFalse(self.captures)
 
-    async def test_occupied_only_and_gt_do_not_enter_admission(self):
-        for source in ('frozen_rgbd','static'):
-            self.strategy.obstacle_source=source;self.strategy.rgbd_representation='occupied'
-            self.strategy._await_rgbd_source=Mock(side_effect=AssertionError('Readiness must remain opt-in'))
-            self.strategy._world_capture=lambda backend:support()
-            if source=='frozen_rgbd':self.attach()
-            result=await self.strategy.move_to_pose_async(self.target)
-            self.assertTrue(result.ok)
-            self.assertNotIn('rgbd_source_admission',result.details)
-            self.backend.robot.actions.clear()
+    async def test_occupied_rgbd_uses_current_publication(self):
+        self.source.settings = replace(self.source.settings, obstacle_representation='occupied')
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertTrue(result.ok, result.message)
+        self.assertNotIn('mapping_source_admission', result.details)
+        self.assertEqual(self.captures, [(0, self.source)])
 
     async def test_late_rejected_completion_does_not_count_as_new_publication(self):
         def late(backend):
@@ -197,7 +197,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
                 self.source._worker.result=WorkResult((self.source.generation,self.source._barrier-1),
                                                       None,None,100.,100.,100.1)
                 self.source.poll()
-            elif self.strategy._state=='waiting_for_rgbd':self.publish()
+            elif self.strategy._state=='waiting_for_mapping':self.publish()
         self.backend.on_update=late
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
@@ -208,10 +208,10 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.backend.on_update=empty
         result=await self.strategy.move_to_pose_async(self.target)
         self.assertTrue(result.ok)
-        frozen=self.strategy.last_plan_trace['frozen_rgbd']
+        frozen=self.strategy.last_plan_trace['mapping']
         snapshot=self.strategy.last_plan_trace['snapshot']
-        self.assertEqual([o.path for o in snapshot.obstacles if o.source_kind=='rgbd_occupied_cells'],
-                         ['/__rgbd_occupied__/'+box.id for box in frozen.obstacles.boxes])
+        self.assertEqual([o.path for o in snapshot.obstacles[1:]],
+                         ['/__mapping__/'+box.id for box in frozen.obstacles.boxes])
         self.assertEqual(len(self.captures),1)
 
     async def test_fingers_changed_during_admission_reject_before_capture(self):

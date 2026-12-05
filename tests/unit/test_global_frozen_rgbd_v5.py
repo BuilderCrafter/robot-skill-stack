@@ -1,6 +1,5 @@
 """Frozen-source isolation and static executor behavior without simulator SDK."""
-import asyncio
-from dataclasses import FrozenInstanceError
+from dataclasses import replace
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -8,71 +7,31 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd import (
-    SUPPORT_PLANE_PATHS, capture_frozen_rgbd_world, capture_known_support, planning_world_from_frozen,
+    SUPPORT_PLANE_PATH, capture_mapping_world, capture_known_support,
 )
 from robot_skill_stack.integrations.isaac.manipulation.motion.global_rrt import GlobalRrtStrategy
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_enhanced_collision_model
 from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import (
-    StaticObstacle, StaticWorldError, StaticWorldSnapshot, obstacle_from_primitive,
+    StaticWorldError, StaticWorldSnapshot, obstacle_from_primitive,
 )
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 from robot_skill_stack.common.types import Pose
 from tests.unit.test_global_motion_strategy import Backend, Planner
-from tests.unit.test_global_static_world import Collision, Cube, Mesh, Prim, Rigid
+from tests.unit.test_global_static_world import Collision, Prim, Rigid
 
 
-def support(timestamp=10.):
-    obstacle, domain = obstacle_from_primitive(SUPPORT_PLANE_PATHS[0], 'Plane', np.eye(4))
-    return StaticWorldSnapshot((obstacle,), timestamp, 1., '/Franka', plane_domains=(domain,))
-
-
-def frozen():
-    return NS(timestamp=10., generation=2, revision=7, evaluated_at=10.1,
-        source_frames=({'camera_id':'/A'}, {'camera_id':'/B'}), obstacles=NS(boxes=(NS(id='1:2:3:4:5:6',
-        center=(.15,.35,.505), dimensions=(.1,.1,.01)),)))
+def support():
+    obstacle, domain = obstacle_from_primitive(SUPPORT_PLANE_PATH, 'Plane', np.eye(4))
+    return obstacle, domain, 1.
 
 
 class NumericSourceTests(unittest.TestCase):
-    def test_exact_camera_box_preserves_world_meters_ids_boundaries_and_source_time(self):
-        camera = frozen()
-        world = planning_world_from_frozen(camera, support())
-        self.assertEqual(world.timestamp, camera.timestamp)
-        box = world.obstacles[1]
-        self.assertEqual(box.path, '/__rgbd_occupied__/1:2:3:4:5:6')
-        self.assertEqual(box.position, camera.obstacles.boxes[0].center)
-        self.assertEqual(box.dimensions, camera.obstacles.boxes[0].dimensions)
-        self.assertEqual(box.maximum_surface_error_m, 0.)
-        self.assertEqual(box.source_kind, 'rgbd_occupied_cells')
-        self.assertEqual(world.source_metadata['camera_obstacle_count'], 1)
-        self.assertEqual(world.source_metadata['known_support_paths'], SUPPORT_PLANE_PATHS)
-        with self.assertRaises(TypeError):world.source_metadata['revision'] = 8
-        with self.assertRaises(FrozenInstanceError):world.timestamp = 11.
-
-    def test_broad_gt_snapshot_cannot_be_substituted_for_known_support(self):
-        known = support()
-        fixture = StaticObstacle('/World/Fixture', 'cuboid', (.4,0.,.3), dimensions=(.1,.1,.1),source_kind='Cube')
-        for items in ((fixture,), (*known.obstacles,fixture)):
-            with self.subTest(items=items), self.assertRaisesRegex(StaticWorldError, 'scene obstacle'):
-                planning_world_from_frozen(frozen(), StaticWorldSnapshot(items,10.,1.,'/Franka',plane_domains=known.plane_domains))
-
-    def test_unknown_plane_name_or_missing_domain_cannot_expand_support_allowlist(self):
-        for path in ('/World/Fixture', SUPPORT_PLANE_PATHS[0]):
-            plane, domain = obstacle_from_primitive(path, 'Plane', np.eye(4))
-            world = StaticWorldSnapshot((plane,),10.,1.,'/Franka',plane_domains=() if path==SUPPORT_PLANE_PATHS[0] else (domain,))
-            with self.assertRaises(StaticWorldError):planning_world_from_frozen(frozen(),world)
-
-    def test_duplicate_camera_ids_cannot_create_duplicate_numeric_obstacles(self):
-        camera = frozen()
-        camera.obstacles.boxes = camera.obstacles.boxes*2
-        with self.assertRaisesRegex(StaticWorldError, 'Duplicate'):
-            planning_world_from_frozen(camera,support())
-
     def test_known_support_never_traverses_or_reads_fixture_prims(self):
-        floor = Prim(SUPPORT_PLANE_PATHS[0],kind='Plane')
+        floor = Prim(SUPPORT_PLANE_PATH,kind='Plane')
         requested = []
         def get(path):
             requested.append(path)
-            if path!=SUPPORT_PLANE_PATHS[0]:raise AssertionError('Fixture GT read')
+            if path!=SUPPORT_PLANE_PATH:raise AssertionError('Fixture GT read')
             return floor
         stage = NS(GetPrimAtPath=get,Traverse=Mock(side_effect=AssertionError('No scene traversal')))
         usd = NS(TimeCode=NS(Default=lambda:None))
@@ -80,13 +39,13 @@ class NumericSourceTests(unittest.TestCase):
         physics = NS(CollisionAPI=Collision,RigidBodyAPI=Rigid)
         backend = NS(robot=NS(prim_path='/Franka',get_world_pose=lambda:(np.zeros(3),[1.,0.,0.,0.])))
         with patch.dict('sys.modules', {'pxr': NS(Usd=usd, UsdGeom=geom, UsdPhysics=physics)}):
-            captured = capture_known_support(backend,stage=stage,timestamp=10.)
-        self.assertEqual(requested,list(SUPPORT_PLANE_PATHS))
-        self.assertEqual([x.source_kind for x in captured.obstacles],['Plane'])
+            obstacle, domain, _ = capture_known_support(backend,stage=stage)
+        self.assertEqual(requested,[SUPPORT_PLANE_PATH])
+        self.assertEqual((obstacle.source_kind, domain.path), ('Plane', SUPPORT_PLANE_PATH))
         stage.Traverse.assert_not_called()
 
     def test_fixture_cube_named_like_floor_is_rejected_instead_of_leaking_geometry(self):
-        floor = Prim(SUPPORT_PLANE_PATHS[0],kind='Cube')
+        floor = Prim(SUPPORT_PLANE_PATH,kind='Cube')
         stage = NS(GetPrimAtPath=lambda path:floor)
         usd = NS(TimeCode=NS(Default=lambda:None))
         geom = NS(GetStageMetersPerUnit=lambda stage:1.,XformCache=lambda stamp:None)
@@ -94,62 +53,106 @@ class NumericSourceTests(unittest.TestCase):
         backend = NS(robot=NS(prim_path='/Franka',get_world_pose=lambda:(np.zeros(3),[1.,0.,0.,0.])))
         with patch.dict('sys.modules', {'pxr': NS(Usd=usd, UsdGeom=geom, UsdPhysics=physics)}):
             with self.assertRaisesRegex(StaticWorldError,'actual Plane'):
-                capture_known_support(backend,stage=stage,timestamp=10.)
-
-    def test_known_support_has_no_camera_metadata(self):
-        world = support()
-        self.assertIsNone(world.source_metadata)
+                capture_known_support(backend,stage=stage)
 
 
 class SourceAdapterTests(unittest.TestCase):
-    def test_actual_worker_publication_is_translated_once_and_retained_after_source_reset(self):
+    def test_worker_geometry_and_original_publication_survive_source_reset(self):
         from tests.unit.test_frozen_rgbd_world import FrozenRgbdCaptureTests
         fixture = FrozenRgbdCaptureTests()
         self.addCleanup(fixture.doCleanups)
         source = fixture.prepared()
-        provider = Mock(return_value=source)
-        known_support = Mock(side_effect=lambda backend, timestamp:support(timestamp))
-        world, camera = capture_frozen_rgbd_world(object(),provider,support_capture=known_support)
-        provider.assert_called_once_with()
-        known_support.assert_called_once()
-        self.assertEqual(world.timestamp,100.1)
-        self.assertEqual(world.source_metadata['camera_ids'],('/A','/B'))
-        self.assertEqual(world.source_metadata['revision'],camera.revision)
-        self.assertEqual(len(world.obstacles),len(camera.obstacles.boxes)+1)
-        for actual, box in zip(world.obstacles[1:],camera.obstacles.boxes):
-            self.assertEqual(actual.position,box.center)
-            self.assertEqual(actual.dimensions,box.dimensions)
-        original_obstacles = world.obstacles
-        original_metadata = dict(world.source_metadata)
+        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
+                   return_value=support()) as floor:
+            backend = NS(robot=NS(prim_path='/Franka'))
+            world, view = capture_mapping_world(backend, source)
+        floor.assert_called_once_with(backend)
         source.reset()
-        source.close()
-        self.assertEqual(world.obstacles, original_obstacles)
-        self.assertEqual(world.source_metadata, original_metadata)
-        self.assertEqual(world.timestamp, 100.1)
-        self.assertEqual(camera.timestamp,100.1)
-
-    def test_rejected_source_retains_distinct_reason_and_never_reads_known_support(self):
-        known_support = Mock(side_effect=AssertionError('Support read before source acceptance'))
-        provider = Mock(return_value=None)
-        with self.assertRaises(PlanningFailure) as caught:
-            capture_frozen_rgbd_world(object(),provider,support_capture=known_support)
-        self.assertEqual(caught.exception.code,'planning_source_unavailable')
-        provider.assert_called_once_with()
-        known_support.assert_not_called()
-        from robot_skill_stack.world.spatial_mapping.frozen import FrozenRgbdSourceError
-        with patch('robot_skill_stack.world.spatial_mapping.frozen.capture_frozen_rgbd',
-                   side_effect=FrozenRgbdSourceError('stale','Original exposure is stale')):
-            with self.assertRaises(PlanningFailure) as caught:
-                capture_frozen_rgbd_world(object(),provider,support_capture=known_support)
-        self.assertEqual(caught.exception.code,'planning_source_stale')
-        known_support.assert_not_called()
+        self.assertEqual(world.timestamp, view.timestamp)
+        self.assertEqual(world.obstacles[0], support()[0])
+        self.assertEqual(len(world.obstacles), 1 + len(view.obstacles.boxes))
+        for actual, box in zip(world.obstacles[1:], view.obstacles.boxes):
+            self.assertEqual(actual.position, box.center)
+            self.assertEqual(actual.dimensions, box.dimensions)
+            self.assertEqual(actual.orientation, box.orientation)
+            self.assertEqual(actual.path, '/__mapping__/' + box.id)
 
     def test_support_failure_has_its_own_source_diagnostic(self):
-        with patch('robot_skill_stack.world.spatial_mapping.frozen.capture_frozen_rgbd',return_value=frozen()):
-            with self.assertRaises(PlanningFailure) as caught:
-                capture_frozen_rgbd_world(object(),lambda:object(),
-                    support_capture=Mock(side_effect=StaticWorldError('Support unavailable')))
+        from tests.unit.test_frozen_rgbd_world import FrozenRgbdCaptureTests
+        fixture = FrozenRgbdCaptureTests()
+        self.addCleanup(fixture.doCleanups)
+        source = fixture.prepared()
+        with patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
+                   side_effect=StaticWorldError('Support unavailable')), self.assertRaises(PlanningFailure) as caught:
+            capture_mapping_world(object(), source)
         self.assertEqual(caught.exception.code,'planning_source_support')
+
+
+class GroundTruthPlanningTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from robot_skill_stack.world.spatial_mapping import MappingService, ObstacleExtractionSettings
+        from tests.unit.test_spatial_mapping_runtime import ManualWorker, settings
+        self.now = 10.2
+        self.source = MappingService(settings(enabled=True, max_frame_age=.01), worker_factory=ManualWorker,
+            clock=lambda: self.now, obstacle_settings=ObstacleExtractionSettings())
+        self.addCleanup(self.source.close)
+        self.backend, self.planner = Backend(), Planner()
+        self.strategy = GlobalRrtStrategy(self.backend, mapping_source_provider=lambda: self.source,
+            planner_factory=lambda *args, **kwargs: self.planner, action_factory=lambda **kw: NS(**kw))
+        self.target = Pose([.1, 0., 0.], [1., 0., 0., 0.])
+        floor = patch('robot_skill_stack.integrations.isaac.manipulation.motion.frozen_rgbd.capture_known_support',
+                      return_value=support())
+        self.floor = floor.start()
+        self.addCleanup(floor.stop)
+
+    def publish(self, items=()):
+        from robot_skill_stack.world.spatial_mapping import MappingInput
+        from robot_skill_stack.world.spatial_mapping.geometry import GroundTruthInput
+        self.source.submit(MappingInput(ground_truth=GroundTruthInput(10., items)))
+        self.source._worker.finish()
+        self.assertTrue(self.source.poll().accepted)
+
+    async def test_first_empty_publication_admits_stock_plan_with_only_physical_floor(self):
+        def first(backend):
+            self.assertFalse(backend.robot.actions)
+            self.publish()
+            backend.on_update = None
+        self.backend.on_update = first
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertTrue(result.ok, result.message)
+        trace = self.strategy.last_plan_trace
+        self.assertEqual(trace['mapping'].obstacles.boxes, ())
+        self.assertEqual(trace['snapshot'].obstacles, (support()[0],))
+        self.assertEqual(result.details['mapping_source_admission']['selected_identity'], (0, 1, 10.))
+
+    async def test_current_gt_boxes_reach_planner_and_remain_pinned(self):
+        from robot_skill_stack.world.spatial_mapping.geometry import GeometryItem
+        self.publish((GeometryItem(np.array([0.,0.,0.]), np.array([.3,.1,.1])),))
+        self.backend.on_update = lambda backend: self.source.reset()
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertTrue(result.ok, result.message)
+        self.assertNotIn('mapping_source_admission', result.details)
+        trace = self.strategy.last_plan_trace
+        box, = trace['mapping'].obstacles.boxes
+        floor, planned = trace['snapshot'].obstacles
+        self.assertEqual(floor, support()[0])
+        self.assertEqual((planned.position, planned.dimensions, planned.orientation),
+                         (box.center, box.dimensions, (1.,0.,0.,0.)))
+        self.assertEqual(trace['snapshot'].timestamp, 10.)
+        self.floor.assert_called_once()
+
+    async def test_stale_and_unavailable_gt_issue_no_commands(self):
+        self.publish()
+        accepted = self.source._published
+        for now, packet, code in ((10.2, None, 'planning_source_unavailable'),
+                                  (11., accepted.obstacles, 'planning_source_stale')):
+            self.now = now
+            self.source._published = replace(accepted, obstacles=packet)
+            result = await self.strategy.move_to_pose_async(self.target)
+            self.assertEqual(result.details['failure_code'], code)
+            self.assertFalse(self.backend.robot.actions)
+            self.assertFalse(self.planner.calls)
+            self.floor.assert_not_called()
 
 
 class FrozenExecutionTests(unittest.IsolatedAsyncioTestCase):
@@ -158,30 +161,29 @@ class FrozenExecutionTests(unittest.IsolatedAsyncioTestCase):
         backend.robot.q[[0,8]]=.003
         planner.diagnostics['sdk_configuration_sha256'] = {
             'robot_description_path':load_enhanced_collision_model().descriptor_sha256}
+        self.source = NS(settings=NS(source='rgbd', obstacle_representation='occupied'))
         factories=[]
         def factory(backend, **kwargs):factories.append(kwargs);return planner
-        strategy = GlobalRrtStrategy(backend,collision_model='enhanced',obstacle_source='frozen_rgbd',mapping_source_provider=object(),
-            rgbd_world_capture=capture,planner_factory=factory,
-            world_capture=Mock(side_effect=AssertionError('GT traversal forbidden')),
+        strategy = GlobalRrtStrategy(backend,collision_model='enhanced',
+            mapping_source_provider=lambda: self.source, world_capture=capture, planner_factory=factory,
             action_factory=lambda **kw:NS(**kw))
         return backend,planner,strategy,factories
 
     async def test_mapping_publications_failure_and_reset_after_capture_cannot_refresh_active_world(self):
         calls=[]
-        world = planning_world_from_frozen(frozen(),support())
-        mutable_service=NS(generation=2,revision=7,healthy=True)
+        plane, domain, units = support()
+        world = StaticWorldSnapshot((plane,), 10., units, '/Franka', (domain,))
         frozen_source=NS(generation=2,revision=7)
         def capture(*args,**kwargs):calls.append(1);return world,frozen_source
         backend,planner,strategy,factories=self.setup_strategy(capture)
-        backend.on_update=lambda backend:(setattr(mutable_service,'generation',99),setattr(mutable_service,'healthy',False))
+        backend.on_update=lambda backend:(setattr(self.source,'generation',99),setattr(self.source,'healthy',False))
         result=await strategy.move_to_pose_async(Pose([.1,0.,0.],[1.,0.,0.,0.]))
         self.assertTrue(result.ok)
         self.assertEqual(len(calls),1)
         self.assertEqual(result.details['planning_source_captures'],1)
         self.assertEqual(result.details['active_world_obstacle_refreshes'],0)
         self.assertIs(strategy.last_plan_trace['snapshot'],world)
-        self.assertIs(strategy.last_plan_trace['frozen_rgbd'],frozen_source)
-        self.assertEqual(world.source_metadata['revision'],7)
+        self.assertIs(strategy.last_plan_trace['mapping'],frozen_source)
         self.assertTrue(planner.closed)
 
     async def test_source_failure_issues_no_arm_commands_or_planner_fallback(self):
@@ -197,7 +199,7 @@ class FrozenExecutionTests(unittest.IsolatedAsyncioTestCase):
         state={}
         def capture(*args,**kwargs):
             state['backend'].playing=False
-            return support(),NS()
+            return object(), NS()
         backend,planner,strategy,factories=self.setup_strategy(capture)
         state['backend']=backend
         result=await strategy.move_to_pose_async(Pose([.1,0.,0.],[1.,0.,0.,0.]))

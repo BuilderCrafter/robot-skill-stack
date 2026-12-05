@@ -52,7 +52,7 @@ Run one Isaac process at a time and use fresh output directories:
 
 | Group | Retained coverage |
 |---|---|
-| `global` | Enhanced GT motion without mapping, then nominal partial reconstructed RGB-D with actual mapping and a pre-execution independent physical veto |
+| `global` | Enhanced GT with voxel-derived boxes, then nominal partial reconstructed RGB-D. Both use mapping and an independent physical veto |
 | `spatial_mapping` | Normal asynchronous runtime, source matrix, Stop/Play, failure/recovery, reinitialization and shutdown |
 | `isaac` | Perception discovery/manipulation and explicit direct Pick/Home/Place/cancellation |
 | `regression` | Ordinary manipulation benchmark, grasp planning, reactive object-motion Pick rechecks, recovery, multi-object and placement feasibility |
@@ -70,9 +70,9 @@ Individual headless acceptance commands:
   --result outputs/NEW-native-final/result.json --artifacts-dir outputs/NEW-native-final
 ./run_isaac_python.sh tests/isaac/test_motion_strategy.py --headless \
   --result outputs/NEW-direct/result.json --artifacts-dir outputs/NEW-direct
-./run_isaac_python.sh tests/isaac/test_global_planning.py --source static \
+./run_isaac_python.sh tests/isaac/test_global_planning.py --source ground_truth \
   --result outputs/NEW-gt/result.json --artifacts-dir outputs/NEW-gt
-./run_isaac_python.sh tests/isaac/test_global_planning.py --source frozen_rgbd \
+./run_isaac_python.sh tests/isaac/test_global_planning.py --source rgbd \
   --result outputs/NEW-rgbd/result.json --artifacts-dir outputs/NEW-rgbd
 ./run_isaac_python.sh tests/spatial_mapping/test_runtime_integration.py --headless --lifecycle-only \
   --result outputs/NEW-lifecycle/result.json --artifacts-dir outputs/NEW-lifecycle
@@ -106,7 +106,8 @@ GUI unit tests use the real extension callbacks with a test UI; native runtime
 construction exercises the same bootstrap. The final workstation GUI display
 still needs its normal operator review.
 
-GT remains the primary demo. Reconstructed RGB-D is an opt-in candidate with
+Earlier native GT measurements used exact scene colliders. The mapped GT route
+awaits representative native validation after Phase 2. Reconstructed RGB-D has
 limited throughput, narrow freshness margins, qualified-surface/proxy constraints
 and possible persistent-return refusal. Do not weaken safety/source checks or
 retry exposures until a favorable result appears. Sampled clearance/zero contacts

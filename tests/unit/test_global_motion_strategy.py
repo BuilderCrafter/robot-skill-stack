@@ -101,10 +101,12 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         def factory(backend, **kwargs):
             self.factory_calls.append(kwargs)
             return self.planner
-        def snapshot(backend):
+        self.source = SimpleNamespace(settings=SimpleNamespace(source='ground_truth', obstacle_representation='occupied'),
+            snapshot=lambda: SimpleNamespace(timestamp=1.))
+        def snapshot(backend, source):
             self.snapshot_calls += 1
-            return SimpleNamespace(meters_per_unit=1.)
-        self.strategy = GlobalRrtStrategy(self.backend, planner_factory=factory,
+            return SimpleNamespace(meters_per_unit=1.), source.snapshot()
+        self.strategy = GlobalRrtStrategy(self.backend, planner_factory=factory, mapping_source_provider=lambda: self.source,
             world_capture=snapshot, action_factory=lambda **kwargs: SimpleNamespace(**kwargs))
         self.target = Pose([.1, 0, 0], [1., 0, 0, 0])
 
@@ -259,8 +261,8 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.robot.actions, [])
 
     async def test_snapshot_failure_is_explicit_without_fallback(self):
-        def unsupported(backend):
-            raise ValueError("unsupported physical mesh")
+        def unsupported(backend, source):
+            raise ValueError("invalid mapped geometry")
         self.strategy._world_capture = unsupported
         result = await self.strategy.move_to_pose_async(self.target)
         self.assertEqual(result.details["failure_code"], "unsupported_geometry")

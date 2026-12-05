@@ -15,7 +15,7 @@ from .occupancy import (
 )
 from .rgbd import RgbdMapper
 from .robot_filter import RobotSelfFilter
-from .obstacles import ObstacleExtractor
+from .obstacles import ObstacleExtractor, ObstaclePacket
 
 
 def _owned(array: np.ndarray) -> np.ndarray:
@@ -45,7 +45,7 @@ class MappingCompleted:
     snapshot: OccupancySnapshot
     accepted: bool
     source_frames: tuple[Mapping[str, object], ...] = ()
-    obstacles: object = None
+    obstacles: ObstaclePacket | None = None
     inferred: object = None
 
 
@@ -114,7 +114,7 @@ class MappingReadView:
     status: str = 'ok'
     reason: str | None = None
     source_frames: tuple[Mapping[str, object], ...] = ()
-    obstacles: object = None
+    obstacles: ObstaclePacket | None = None
     inferred: object = None
 
     spec = property(lambda self: self._snapshot.spec)

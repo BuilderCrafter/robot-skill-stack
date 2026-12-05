@@ -18,13 +18,12 @@ import numpy as np
 
 
 def profile_text(source,text):
-    """Only the frozen nominal source and independently disabled-mapping GT case."""
-    if source not in ('static','frozen_rgbd'):raise ValueError('Unsupported acceptance source')
-    if source=='frozen_rgbd':return text
+    """Select the mapping source for each native acceptance scene."""
+    if source not in ('ground_truth','rgbd'):raise ValueError('Unsupported acceptance source')
+    if source=='rgbd':return text
     for old,new in [('provider = "multi_view"','provider = "ground_truth"'),
-        ('global_obstacle_source = "frozen_rgbd"','global_obstacle_source = "static"'),
-        ('global_rgbd_representation = "reconstructed"','global_rgbd_representation = "occupied"'),
-        ('enabled = true','enabled = false')]:
+        ('source = "rgbd"','source = "ground_truth"'),
+        ('obstacle_representation = "reconstructed"','obstacle_representation = "occupied"')]:
         if text.count(old)!=1:raise RuntimeError('Frozen profile field changed: '+old)
         text=text.replace(old,new)
     if 'ground_truth' in tomllib.loads(text):raise RuntimeError('Unexpected ground-truth fixture section')
@@ -100,7 +99,7 @@ class VetoPlanner:
         from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
         instant=(self.backend.world.current_time,self.backend.world.current_time_step_index)
         if self.source_capture is not None:
-            self.source_capture(self.backend.motion_strategy.last_plan_trace.get('frozen_rgbd'))
+            self.source_capture(self.backend.motion_strategy.last_plan_trace.get('mapping'))
         context=self.observer.context()
         plan=self.primary.plan(target,start_q,world,**tolerances)
         times,q=fixture.sample_trajectory(plan)
@@ -134,7 +133,7 @@ class VetoPlanner:
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source',choices=('static','frozen_rgbd'),required=True)
+    parser.add_argument('--source',choices=('ground_truth','rgbd'),required=True)
     parser.add_argument('--result',type=Path,required=True)
     parser.add_argument('--artifacts-dir',type=Path,required=True)
     args=parser.parse_args();args.artifacts_dir.mkdir(parents=True,exist_ok=False)
@@ -154,9 +153,9 @@ def main():
         from robot_skill_stack.common.types import Pose
         from robot_skill_stack.integrations.isaac.bootstrap import build_runtime
         from robot_skill_stack.integrations.isaac.manipulation.motion.direct import DirectRmpflowStrategy
-        from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import capture_static_world
+        from tests.support.physical_scene import capture_static_world
         bundle=observer=None;original_factory=None;original_submit=None;inputs=deque(maxlen=4);selected_inputs=[]
-        rgbd=args.source=='frozen_rgbd'
+        rgbd=args.source=='rgbd'
         objects=json.loads((fixture.ROOT/'tests/fixtures/global_partial.json').read_text()) if rgbd else []
         stage=fixture.prepare_stage(app)
         for index,item in enumerate(objects):
@@ -193,7 +192,6 @@ def main():
                     await omni.kit.app.get_app().next_update_async()
                     if time.monotonic()-started>=8. and service.health['published']-published>=8 and service.health['fresh']:break
                 state['warmup_health']=dict(service.health)
-            else:checks['gt_independent_of_mapping']=bundle.spatial_mapping is None
             observer=Observer(bundle)
             paths=tuple(str(p.GetPath()) for p in stage.Traverse())
             meshes,cooking=fixture._capture_robot_meshes(stage,stage.GetPrimAtPath('/Franka'))
@@ -218,11 +216,13 @@ def main():
                 contact_buffer_not_saturated=not any(row['saturated'] for row in observer.samples),
                 arm_actions_observed=bool(observer.actions),planner_closed=state.get('planner_closed') is True)
             if objects:checks['physical_fixtures_unchanged']=np.array_equal(before,np.asarray(view.get_transforms()))
+            frozen=strategy.last_plan_trace.get('mapping')
+            snapshot=strategy.last_plan_trace.get('snapshot')
+            checks['mapping_publication_used']=bool(frozen and snapshot and frozen.timestamp==snapshot.timestamp)
             if rgbd:
-                frozen=strategy.last_plan_trace.get('frozen_rgbd')
                 checks['original_timestamp_and_source_preserved']=bool(frozen and frozen.timestamp==min(f['acquired_at'] for f in frozen.source_frames))
                 checks['qualified_reconstructed_world']=bool(frozen and frozen.inferred.reason is None and len(frozen.inferred.models)==2)
-                checks['camera_proxy_budget_preserved']=result.details.get('planning_source',{}).get('camera_obstacle_count',65)<=64
+                checks['camera_proxy_budget_preserved']=bool(snapshot and len(snapshot.obstacles) - len(snapshot.plane_domains) <= 64)
                 if frozen:
                     state['inferred']=fixture.serial(frozen.inferred)
                     selected=selected_inputs[0] if selected_inputs else None

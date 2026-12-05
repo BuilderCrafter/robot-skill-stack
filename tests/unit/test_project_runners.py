@@ -232,7 +232,7 @@ class ProjectRunnerTests(unittest.TestCase):
                 target.write_text(source.read_text())
                 args = ['--result', str(self.path/'result with spaces.json'),
                         '--artifacts-dir', str(self.path/'scenario artifacts')]
-                if source.name=='test_global_planning.py':args+=['--source','static']
+                if source.name=='test_global_planning.py':args+=['--source','ground_truth']
                 process = subprocess.run(['bash', str(repo/'run_isaac_python.sh'), str(target), *args],
                                          cwd=self.path, env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(process.returncode, 23, process.stdout+process.stderr)

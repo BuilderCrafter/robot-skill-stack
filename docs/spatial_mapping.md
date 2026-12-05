@@ -20,9 +20,10 @@ or an authored model change refuses the observation. Preparation preserves USD
 stage units and static mesh scaling; the numerical worker performs intersections
 and depth masking.
 
-GT mapping instead prepares active USD geometry, excluding configured prim paths
-and noncolliding guides. Invisible geometry remains included. Cubes, spheres and
-cylinders retain their affine shapes; other Gprims use conservative world AABBs.
+GT mapping prepares active USD geometry and excludes the configured robot subtree,
+additional excluded prim paths and noncolliding guides. Invisible geometry remains
+included. Cubes, spheres and cylinders retain their affine shapes. Other Gprims
+use conservative world AABBs.
 This source is separate from RGB-D evidence and semantic object identities.
 
 The existing ProcessWorker owns mutable computation: ray integration or GT
@@ -72,15 +73,16 @@ separate: reading or serializing a result never renews its timestamp.
 
 `bundle.spatial_mapping.snapshot()` returns a `MappingReadView` evaluated at one
 fixed time. Its sparse queries age the selected occupancy without mutating it.
-Frozen RGB-D capture validates and returns that view directly, retaining the
-original camera records, timestamp, generation and revision.
+Global planning selects this view with its acquisition timestamp, generation,
+revision and any camera records. The plan retains it throughout execution.
 
-When frozen RGB-D global motion is selected, the worker also prepares bounded
-occupied cuboids. Sparse support retains original occupied cells; repeated
-RGB-D evidence can retain confident isolated hits. Packing fills no FREE or
+For global motion, the same worker prepares bounded occupied cuboids for either
+source. Ground truth permits an accepted empty workspace. Sparse support retains
+original occupied cells. Repeated RGB-D evidence can retain confident isolated hits. Packing fills no FREE or
 UNKNOWN gaps, although the proxy budget can omit occupied detail. An
 `ObstaclePacket` contains selected boxes and support height; its enclosing
-completion supplies publication identity. Each box expires with its oldest cell.
+completion supplies publication identity. Each occupied box expires with its oldest
+cell. Inferred boxes use the original publication timestamp plus the evidence TTL.
 
 Reconstructed mode qualifies measured yaw boxes in the same completion. Observed
 cuboids remain unless all eight corners lie inside inferred geometry. Floor

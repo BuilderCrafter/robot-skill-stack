@@ -15,11 +15,12 @@ class ObstacleExtractionSettings:
 
 @dataclass(frozen=True)
 class ObstacleBox:
-    """Exact occupied-cell cuboid with its oldest evidence deadline."""
+    """World-space cuboid with a WXYZ orientation and an acquisition-based deadline."""
     id: str
     center: tuple[float, float, float]
     dimensions: tuple[float, float, float]
     expires_at: float
+    orientation: tuple[float, float, float, float] = (1., 0., 0., 0.)
 
 
 @dataclass(frozen=True)

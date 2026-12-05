@@ -5,10 +5,12 @@ from unittest.mock import patch
 
 import numpy as np
 
+from tests.support.physical_scene import box_from_convex_hull_points, capture_static_world
+
 from robot_skill_stack.common.rotations import quat_matrix
 from robot_skill_stack.integrations.isaac.manipulation.motion.static_world import (
     PlaneDomain, StaticObstacle, StaticWorldError, StaticWorldSnapshot,
-    box_from_convex_hull_points, capture_static_world, obstacle_from_primitive,
+    obstacle_from_primitive,
 )
 
 

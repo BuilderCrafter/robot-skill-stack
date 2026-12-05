@@ -19,6 +19,9 @@ def semantic_camera_paths(config) -> tuple[str, ...]:
 
 def mapping_settings(config):
     settings = config.spatial_mapping
+    if (settings.enabled and settings.source == 'ground_truth'
+            and config.robot.prim_path not in settings.excluded_prim_paths):
+        return replace(settings, excluded_prim_paths=(*settings.excluded_prim_paths, config.robot.prim_path))
     if settings.enabled and settings.source == 'rgbd' and not settings.camera_prim_paths:
         paths = semantic_camera_paths(config)
         if not paths:
@@ -260,12 +263,12 @@ async def create_observation_runtime(world, config, updater, app):
         stage = omni.usd.get_context().get_stage()
         if settings.enabled:
             from robot_skill_stack.world.spatial_mapping import MappingService
-            motion, options = config.motion, {}
-            if motion.strategy == 'global' and motion.global_obstacle_source == 'frozen_rgbd':
+            options = {}
+            if config.motion.strategy == 'global':
                 from robot_skill_stack.world.spatial_mapping import ObstacleExtractionSettings
-                options['obstacle_settings'] = ObstacleExtractionSettings(max_obstacles=motion.max_obstacles,
+                options['obstacle_settings'] = ObstacleExtractionSettings(max_obstacles=settings.max_obstacles,
                     support_plane_z=config.scene.support_plane_z)
-                if motion.global_rgbd_representation == 'reconstructed':
+                if settings.obstacle_representation == 'reconstructed':
                     options['reconstruction_scene'] = config.scene
             service = MappingService(settings, worker_factory=ProcessWorker, **options)
             if settings.source == 'rgbd' and settings.automatic_robot_filter:

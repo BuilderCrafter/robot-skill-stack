@@ -39,7 +39,7 @@ def cases(group, run_dir, artifacts):
 
 
     if group in ('all','global'):
-        for source in ('static','frozen_rgbd'):
+        for source in ('ground_truth','rgbd'):
             name=f'global_{source}'
             result=run_dir/f'{name}.json'
             command=['bash',str(RUNNER),str(ROOT/'tests/isaac/test_global_planning.py'),

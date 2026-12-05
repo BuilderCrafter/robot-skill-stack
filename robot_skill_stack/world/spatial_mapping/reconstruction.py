@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from . import box_geometry
+from .obstacles import ObstacleBox
 from .runtime import MappingInput, MappingReadView
 
 
@@ -21,7 +22,7 @@ def infer(payload: MappingInput, scene) -> InferredGeometry:
     return InferredGeometry(*box_geometry.reconstruct(payload.frames, scene, payload.robot_snapshots))
 
 
-def combine(view: MappingReadView) -> list[dict[str, object]]:
+def combine(view: MappingReadView) -> list[ObstacleBox]:
     """Replace only fully contained, nonfloor cuboids with qualified boxes."""
     product = view.inferred
     if product is None:
@@ -29,12 +30,12 @@ def combine(view: MappingReadView) -> list[dict[str, object]]:
     if product.reason is not None:
         raise ValueError('Reconstruction: ' + product.reason)
     models = product.models
-    descriptors = []
+    boxes = []
     for i, model in enumerate(models):
         yaw = model['yaw_rad']
-        descriptors.append(dict(path=f'/__rgbd_inferred__/{view.generation}/{view.revision}/{i}',
-            position=tuple(model['center']), dimensions=tuple(model['dimensions']),
-            orientation=(math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)), source_kind='rgbd_inferred_box'))
+        boxes.append(ObstacleBox(f'inferred:{view.generation}:{view.revision}:{i}',
+            tuple(model['center']), tuple(model['dimensions']), view.timestamp + view.evidence_ttl,
+            (math.cos(yaw / 2), 0., 0., math.sin(yaw / 2))))
     floor_top = view.obstacles.support_plane_z + view.spec.voxel_size + 1e-12
     for box in view.obstacles.boxes:
         if box.center[2] + box.dimensions[2] / 2 > floor_top:
@@ -42,8 +43,7 @@ def combine(view: MappingReadView) -> list[dict[str, object]]:
             if any(np.all(abs((corners - model['center']) @ model['rotation']) + 1e-12 <= model['dimensions'] / 2)
                    for model in models):
                 continue
-        descriptors.append(dict(path='/__rgbd_occupied__/' + box.id, position=box.center,
-            dimensions=box.dimensions, orientation=(1., 0., 0., 0.), source_kind='rgbd_occupied_cells'))
-    if len(descriptors) > 64:
+        boxes.append(box)
+    if len(boxes) > 64:
         raise ValueError('Combined inferred/observed world exceeds 64 camera proxies')
-    return descriptors
+    return boxes

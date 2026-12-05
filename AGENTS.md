@@ -20,8 +20,9 @@ unsupported conditions. Do not impose production-grade robustness or generality.
 
 The implemented stack includes MoveToPose/Home/Pick/Place, async runtime and BTs,
 RGB-D perception, occupancy mapping, robot filtering, direct RMPflow and Lula RRT.
-Direct motion is the default; static GT global planning is the primary global
-demo option. Reconstructed RGB-D planning remains experimental and opt-in.
+Direct motion is the default. Global planning uses obstacle boxes from enabled
+spatial mapping for both ground truth and RGB-D. Reconstructed RGB-D planning
+remains experimental and opt-in.
 The optional reactive avoidance strategy is retired.
 
 ## Simplicity and scope

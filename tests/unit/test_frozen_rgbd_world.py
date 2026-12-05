@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 from robot_skill_stack.world.common.camera import DepthFrame
-from robot_skill_stack.world.spatial_mapping.frozen import FrozenRgbdSourceError, capture_frozen_rgbd
+from robot_skill_stack.world.spatial_mapping.frozen import MappingSourceError, select_mapping_publication
 from robot_skill_stack.world.spatial_mapping.obstacles import ObstacleExtractionSettings
 from robot_skill_stack.world.spatial_mapping.occupancy import OccupancyState
 from robot_skill_stack.world.spatial_mapping.robot_filter import MeshInstance, RobotSnapshot, TriangleMesh
@@ -53,7 +53,7 @@ class FrozenRgbdCaptureTests(unittest.TestCase):
         source = self.prepared()
         view = source.snapshot()
         with patch.object(source, 'snapshot', return_value=view):
-            self.assertIs(capture_frozen_rgbd(source), view)
+            self.assertIs(select_mapping_publication(source), view)
         self.assertEqual(view.timestamp,100.1)
         self.assertEqual(view.evaluated_at,100.2)
         self.assertAlmostEqual(view.evaluated_at-view.timestamp,.1)
@@ -66,18 +66,17 @@ class FrozenRgbdCaptureTests(unittest.TestCase):
             [OccupancyState.FREE,OccupancyState.OCCUPIED,OccupancyState.UNKNOWN,OccupancyState.OUT_OF_BOUNDS])
 
     def test_missing_stale_and_failed_sources_are_refused(self):
-        for source in (None, self.service()):
-            with self.assertRaises(FrozenRgbdSourceError):
-                capture_frozen_rgbd(source)
+        with self.assertRaises(MappingSourceError):
+            select_mapping_publication(self.service())
         source = self.prepared()
         self.clock[0] = 102.
-        with self.assertRaises(FrozenRgbdSourceError) as caught:
-            capture_frozen_rgbd(source)
+        with self.assertRaises(MappingSourceError) as caught:
+            select_mapping_publication(source)
         self.assertEqual(caught.exception.code,'stale')
         source = self.prepared()
         source.note_source_failure('camera acquisition failed')
-        with self.assertRaises(FrozenRgbdSourceError) as caught:
-            capture_frozen_rgbd(source)
+        with self.assertRaises(MappingSourceError) as caught:
+            select_mapping_publication(source)
         self.assertEqual(caught.exception.code,'unavailable')
 
     def test_empty_expired_and_over_budget_cuboids_are_refused(self):
@@ -85,22 +84,22 @@ class FrozenRgbdCaptureTests(unittest.TestCase):
         depth = np.full((3,3),np.nan)
         depth[1,1] = 1.
         self.publish(source,depth=depth)
-        with self.assertRaises(FrozenRgbdSourceError):
-            capture_frozen_rgbd(source)
+        with self.assertRaises(MappingSourceError):
+            select_mapping_publication(source)
         source = self.prepared(ttl=.2)
         self.clock[0] = min(b.expires_at for b in source.snapshot().obstacles.boxes)
-        with self.assertRaises(FrozenRgbdSourceError) as caught:
-            capture_frozen_rgbd(source)
+        with self.assertRaises(MappingSourceError) as caught:
+            select_mapping_publication(source)
         self.assertEqual(caught.exception.code,'unusable')
-        source = self.service()
+        source = self.service(max_obstacles=1)
         self.publish(source,depth=np.array([[1.,1.,1.],[.98,.98,.98],[.98,.98,.98]]))
         self.assertGreater(len(source.snapshot().obstacles.boxes),1)
-        with self.assertRaises(FrozenRgbdSourceError):
-            capture_frozen_rgbd(source,max_obstacles=1)
+        with self.assertRaises(MappingSourceError):
+            select_mapping_publication(source)
 
     def test_later_publication_reset_and_close_do_not_change_the_frozen_world(self):
         source = self.prepared()
-        view = capture_frozen_rgbd(source)
+        view = select_mapping_publication(source)
         boxes = view.obstacles.boxes
         self.publish(source,3,100.15,depth=1.01)
         source.reset()

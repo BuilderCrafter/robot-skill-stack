@@ -34,19 +34,19 @@ class ReferenceIntegrityTests(unittest.TestCase):
         from robot_skill_stack.integrations.isaac.config import load_scene_config
         original=(ROOT/'tests/fixtures/global_rgbd_partial.toml').read_text()
         with tempfile.TemporaryDirectory() as directory:
-            for source in ('static','frozen_rgbd'):
+            for source in ('ground_truth','rgbd'):
                 path=Path(directory)/(source+'.toml');path.write_text(native.profile_text(source,original))
                 cfg=load_scene_config(path)
-                self.assertEqual(cfg.motion.global_obstacle_source,source)
-                self.assertEqual(cfg.spatial_mapping.enabled,source=='frozen_rgbd')
-                if source=='static':self.assertEqual(cfg.ground_truth.objects_root,'/World/ReactiveEvaluation')
+                self.assertEqual(cfg.spatial_mapping.source, source)
+                self.assertTrue(cfg.spatial_mapping.enabled)
+                if source=='ground_truth':self.assertEqual(cfg.ground_truth.objects_root,'/World/ReactiveEvaluation')
                 else:self.assertEqual(path.read_text(),original)
 
-    def test_extracted_reference_definitions_and_fixture_bytes_are_unchanged(self):
+    def test_reference_definitions_and_fixtures_match_recorded_digests(self):
         records=json.loads((ROOT/'tests/fixtures/global_acceptance_provenance.json').read_text())['definitions']
         for key,record in records.items():
             if key.endswith(('.toml','.json')):
-                data=(ROOT/'tests/fixtures'/key).read_bytes();expected=record['sha256']
+                data=(ROOT/'tests/fixtures'/key).read_bytes();expected=record.get('retained_sha256', record['sha256'])
             else:
                 filename,name=key.split(':') if ':' in key else ('global_native.py',key)
                 text=(ROOT/'tests/support'/filename).read_text();tree=ast.parse(text)
@@ -63,8 +63,8 @@ class ReferenceIntegrityTests(unittest.TestCase):
         self.assertTrue({'panda_link0','panda_leftfinger','panda_rightfinger'}<=BODY_NAMES)
         self.assertEqual(NUMERIC_FRAME_ALLOWANCE_M,1e-5)
         cfg=load_scene_config(ROOT/'tests/fixtures/global_rgbd_partial.toml')
-        self.assertEqual(cfg.motion.global_rgbd_representation,'reconstructed')
-        self.assertEqual((cfg.motion.max_obstacles,cfg.motion.rrt_seed,cfg.motion.rrt_max_iterations),(64,123456,10000))
+        self.assertEqual(cfg.spatial_mapping.obstacle_representation,'reconstructed')
+        self.assertEqual((cfg.spatial_mapping.max_obstacles,cfg.motion.rrt_seed,cfg.motion.rrt_max_iterations),(64,123456,10000))
         self.assertEqual(tuple(cfg.multi_view.resolution),(640,480))
         self.assertEqual(len(cfg.multi_view.camera_prim_paths),2)
         self.assertEqual((cfg.spatial_mapping.max_rays,cfg.spatial_mapping.voxel_size),(1024,.01))
@@ -74,7 +74,7 @@ class ReferenceIntegrityTests(unittest.TestCase):
 class VetoBoundaryTests(unittest.TestCase):
     def test_source_input_is_pinned_before_native_planning_and_execution(self):
         planner,primary,backend,helper,evaluator,state=self.make()
-        frozen=object();backend.motion_strategy=NS(last_plan_trace={'frozen_rgbd':frozen})
+        frozen=object();backend.motion_strategy=NS(last_plan_trace={'mapping':frozen})
         captured=[];planner.source_capture=lambda value:captured.append(value)
         plan=primary.plan.return_value
         def checked(*args,**kwargs):

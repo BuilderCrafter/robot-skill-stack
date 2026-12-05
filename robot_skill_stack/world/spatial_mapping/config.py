@@ -7,7 +7,7 @@ from robot_skill_stack.world.spatial_mapping.occupancy import GridSpec
 
 @dataclass(frozen=True)
 class SpatialMappingConfig:
-    """Validated Isaac configuration for RGB-D or USD ground-truth mapping.
+    """Configuration for RGB-D or USD ground-truth mapping.
 
     Bounds and voxel size define the shared occupancy grid; camera and robot
     filtering parameters apply to the RGB-D source only.
@@ -33,6 +33,8 @@ class SpatialMappingConfig:
     automatic_robot_filter: bool = False
     robot_depth_tolerance: float = .005
     robot_pose_tolerance: float = .01
+    max_obstacles: int = 64
+    obstacle_representation: str = 'occupied'
 
     def __post_init__(self) -> None:
         """Normalize grid bounds and validate sampling and freshness limits."""
@@ -40,6 +42,12 @@ class SpatialMappingConfig:
             raise ValueError('spatial_mapping needs enabled=true/false and source=ground_truth or rgbd')
         if type(self.automatic_robot_filter) is not bool:
             raise ValueError('spatial_mapping automatic_robot_filter must be true/false')
+        if type(self.max_obstacles) is not int or not 1 <= self.max_obstacles <= 128:
+            raise ValueError('spatial_mapping.max_obstacles must be an integer between 1 and 128')
+        if self.obstacle_representation not in ('occupied', 'reconstructed'):
+            raise ValueError('spatial_mapping.obstacle_representation must be occupied or reconstructed')
+        if self.obstacle_representation == 'reconstructed' and (self.source != 'rgbd' or self.max_obstacles != 64):
+            raise ValueError('Reconstructed boxes require RGB-D and a 64-obstacle budget')
         grid_spec = self.grid_spec()
         object.__setattr__(self, 'bounds_min', tuple(grid_spec.bounds_min))
         object.__setattr__(self, 'bounds_max', tuple(grid_spec.bounds_max))

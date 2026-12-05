@@ -30,7 +30,7 @@ were not validated in that headless study.
 
 Default motion remains direct RMPflow. Frozen RGB-D global planning is separately
 opt-in with independent mapping, enhanced collision geometry and qualification;
-[static GT global planning](motion_planning.md) remains the primary global demo.
+[ground-truth global planning](motion_planning.md) uses voxelized occupancy from the mapping worker.
 Do not bypass source or intended-contact/carrying restrictions to run this scene.
 Use the [retained validation commands](validation.md).
 
