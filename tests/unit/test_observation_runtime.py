@@ -236,7 +236,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.config = replace(self.config, spatial_mapping=replace(self.config.spatial_mapping,
             enabled=True, source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
         service = Mock(generation=0)
-        robot = NS(source_error='Robot model changed', prepare=Mock(return_value={}), close=Mock())
+        robot = NS(source_error='Invalid PhysX tensor handle', prepare=Mock(return_value={}), close=Mock())
         runtime = self.make_runtime(spatial_mapping=service, robot_filter=robot)
         runtime.tick()
         runtime.tick()

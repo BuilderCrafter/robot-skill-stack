@@ -38,9 +38,9 @@ class Prim:
 
 class Scene:
     def __init__(self):
-        self.root = Prim('/Robots/Panda')
-        self.body = Prim('/Robots/Panda/Arm', parent=self.root, rigid=True, world=matrix(1.))
-        self.mesh = Prim('/Robots/Panda/Arm/Visual', parent=self.body, kind='mesh', world=matrix(1.))
+        self.root = Prim('/Cell/InspectionRobot')
+        self.body = Prim(self.root.path + '/Arm', parent=self.root, rigid=True, world=matrix(1.))
+        self.mesh = Prim(self.body.path + '/Visual', parent=self.body, kind='mesh', world=matrix(1.))
         self.prims, self.units = [self.root, self.body, self.mesh], 1.
     def GetPrimAtPath(self, path):
         return next((prim for prim in self.prims if prim.path == path), None)
@@ -89,11 +89,8 @@ def boundaries(scene, state=None, view=None, manager=None):
     if state is None:
         state, view, manager = manager_fixture(scene)
     usd, geom, physics, is_a = usd_modules(scene)
-    usd.Notice = NS(ObjectsChanged=object())
-    state.register_notice = Mock(return_value=NS(Revoke=Mock()))
     modules = {
-        'pxr': NS(Usd=usd, UsdGeom=geom, UsdPhysics=physics,
-                  Tf=NS(Notice=NS(Register=state.register_notice))),
+        'pxr': NS(Usd=usd, UsdGeom=geom, UsdPhysics=physics),
         'isaacsim.core.simulation_manager': NS(SimulationManager=manager,
                                               IsaacEvents=NS(POST_PHYSICS_STEP='post')),
     }
@@ -108,7 +105,7 @@ def frame(stamp=1., depth=1., camera_id='A', number=10):
 
 
 class IsaacRobotFilterTests(unittest.TestCase):
-    def test_visible_meshes_are_cached_and_only_owned_subscriptions_are_closed(self):
+    def test_visible_meshes_are_cached_and_owned_callback_is_deregistered_once(self):
         scene = Scene()
         hidden = Prim(scene.body.path+'/Collider', parent=scene.body, kind='cube')
         hidden.visibility = 'invisible'
@@ -122,11 +119,9 @@ class IsaacRobotFilterTests(unittest.TestCase):
             self.assertEqual(len(first.parts), 1)
             np.testing.assert_array_equal(first.parts[0].mesh.triangles, [[0, 1, 2], [0, 2, 3]])
             self.assertIs(first.parts[0].mesh, second.parts[0].mesh)
-            listener = source._model_notice
             view.close = Mock()
             source.close()
             source.close()
-            listener.Revoke.assert_called_once()
             manager.deregister_callback.assert_called_once_with(42)
             view.close.assert_not_called()
             with self.assertRaises(RuntimeError):
@@ -207,31 +202,17 @@ class IsaacRobotFilterTests(unittest.TestCase):
                     IsaacRobotSelfFilter(scene, scene.root.path)
                 manager.register_callback.assert_not_called()
 
-    def test_notice_registration_failure_releases_the_owned_physics_callback(self):
+    def test_failed_initial_binding_or_pose_read_never_registers_a_callback(self):
         scene = Scene()
-        with boundaries(scene) as (state, _, manager):
-            state.register_notice.side_effect = RuntimeError('notice registration failed')
-            with self.assertRaisesRegex(RuntimeError, 'notice registration failed'):
-                IsaacRobotSelfFilter(scene, scene.root.path)
-            manager.deregister_callback.assert_called_once_with(42)
-
-    def test_model_edits_invalidate_cached_geometry_but_body_motion_is_allowed(self):
-        scene = Scene()
-        with boundaries(scene) as (state, _, _):
-            source = IsaacRobotSelfFilter(scene, scene.root.path)
-            notice = lambda path: NS(GetResyncedPaths=lambda: [], GetChangedInfoOnlyPaths=lambda: [path])
-            source._model_changed(notice(scene.body.path+'.xformOp:translate'), scene)
-            self.assertIsNone(source.source_error)
-            source._model_changed(notice(scene.mesh.path+'.points'), scene)
-            state.stamp = 1.1
-            state.callback(.1)
-            source.reset_history()  # Fresh poses/reset cannot clear a permanent model error.
-            self.assertIsNotNone(source.source_error)
-            with self.assertRaises(RuntimeError):
-                source.prepare((frame(1.1),))
-            with self.assertRaises(RuntimeError):
-                source.rebind_after_play()
-            source.close()
+        for failure in ('binding', 'capture'):
+            with self.subTest(failure=failure), boundaries(scene) as (state, view, manager):
+                if failure == 'binding':
+                    view.prim_paths = []
+                else:
+                    state.error = 'invalid tensor handle'
+                with self.assertRaises(RuntimeError):
+                    IsaacRobotSelfFilter(scene, scene.root.path)
+                manager.register_callback.assert_not_called()
 
 
 if __name__ == '__main__':

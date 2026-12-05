@@ -129,7 +129,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_source_error_and_recovery_cannot_hide_failure_barrier(self):
         def error(backend):
-            self.source.note_source_failure('robot model changed')
+            self.source.note_source_failure('robot pose capture failed')
             self.fixture.clock[0]+=.1;self.publish()
         self.backend.on_update=error
         await self.failed('planning_source_unavailable')

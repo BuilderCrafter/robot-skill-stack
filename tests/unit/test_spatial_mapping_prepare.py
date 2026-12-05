@@ -39,13 +39,23 @@ class RobotPrepareTests(unittest.TestCase):
 
     def test_stop_play_discards_old_poses_and_rebinds_without_rebuilding_meshes(self):
         scene = Scene()
-        with boundaries(scene) as (state, _, manager):
+        with boundaries(scene) as (state, old_view, manager):
             source = IsaacRobotSelfFilter(scene, scene.root.path)
             mesh = source.prepare((frame(),))['A'].parts[0].mesh
             source.reset_history()
             self.assertFalse(source.rebind_after_play())  # Pause may retain its view.
             with self.assertRaises(RuntimeError):
                 source.prepare((frame(),))
+            old_view.get_transforms.reset_mock()
+            wrong_view = NS(prim_paths=['/UnrelatedBody'])
+            manager.get_physics_sim_view.return_value = NS(create_rigid_body_view=lambda paths: wrong_view)
+            with self.assertRaisesRegex(RuntimeError, 'rigid bodies'):
+                source.rebind_after_play()
+            state.callback(.1)
+            old_view.get_transforms.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'rigid bodies'):
+                source.prepare((frame(),))
+
             manager.get_physics_sim_view.return_value = None
             with self.assertRaises(RuntimeError):
                 source.rebind_after_play()

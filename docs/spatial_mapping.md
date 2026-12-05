@@ -14,11 +14,12 @@ frame pool reuses camera buffers when semantic perception and mapping overlap.
 SDK acquisition and publication stay on the Isaac owner thread.
 
 The robot adapter caches the configured robot's visible, unsubdivided triangle
-meshes once. It records NumPy PhysX transforms after physics steps in a bounded
-history, then prepares mesh instances for each camera exposure. Missing history
-or an authored model change refuses the observation. Preparation preserves USD
-stage units and static mesh scaling; the numerical worker performs intersections
-and depth masking.
+meshes and their mesh-to-body transforms at initialization. Changes to the robot
+model require runtime reinitialization. After each physics step the adapter
+records rigid-body poses in a bounded history. A camera exposure requires a pose
+within the configured time tolerance. A failed PhysX binding or pose read blocks
+publication. Preparation preserves USD stage units and static mesh scaling.
+The numerical worker performs intersections and depth masking.
 
 GT mapping prepares active USD geometry and excludes the configured robot subtree,
 additional excluded prim paths and noncolliding guides. Invisible geometry remains

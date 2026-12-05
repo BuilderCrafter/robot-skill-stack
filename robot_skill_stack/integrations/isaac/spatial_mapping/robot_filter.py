@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 import threading
 from typing import TYPE_CHECKING
@@ -15,13 +15,7 @@ from robot_skill_stack.world.spatial_mapping.robot_filter import (
 )
 
 if TYPE_CHECKING:
-    from pxr import Gf, Tf, Usd
-
-
-def _register_model_notice(stage: Usd.Stage, callback: Callable) -> Tf.Notice.Listener:
-    """Register an owned listener for changes to the cached robot model."""
-    from pxr import Tf, Usd
-    return Tf.Notice.Register(Usd.Notice.ObjectsChanged, callback, stage)
+    from pxr import Gf, Usd
 
 
 def _world_meters(matrix: Gf.Matrix4d, meters_per_unit: float) -> np.ndarray:
@@ -63,7 +57,6 @@ def _pose_matrices(poses: np.ndarray, meters_per_unit: float) -> np.ndarray:
 @dataclass(frozen=True)
 class _Part:
     """Visible triangle mesh and its static placement within a rigid body."""
-    path: str
     rigid_path: str
     mesh: TriangleMesh
     local_to_rigid: np.ndarray
@@ -77,32 +70,26 @@ class IsaacRobotSelfFilter:
     numerical data and can outlive this adapter in the mapping worker.
     """
     def __init__(self, stage: Usd.Stage, robot_prim_path: str, *, pose_tolerance: float = .01) -> None:
+        from isaacsim.core.simulation_manager import IsaacEvents, SimulationManager
+
         self._owner_thread = threading.get_ident()
-        self.robot_prim_path, self.pose_tolerance = robot_prim_path, pose_tolerance
+        self.pose_tolerance = pose_tolerance
         self._history: deque[tuple[float, np.ndarray]] = deque(maxlen=256)
         self._capture_error: str | None = None
-        self._model_error: str | None = None
         self._closed = False
-        self._callback_id = self._model_notice = None
-        try:
-            self._parts = self._geometry(stage)
-            from isaacsim.core.simulation_manager import IsaacEvents, SimulationManager
-            self._manager = SimulationManager
-            self._bind(self._manager.get_physics_sim_view())
-            self._record()
-            self._callback_id = self._manager.register_callback(
-                self._post_step, IsaacEvents.POST_PHYSICS_STEP, order=100)
-            self._model_notice = _register_model_notice(stage, self._model_changed)
-        except Exception:
-            self.close()
-            raise
+        self._parts = self._geometry(stage, robot_prim_path)
+        self._manager = SimulationManager
+        self._bind(self._manager.get_physics_sim_view())
+        self._record()
+        self._callback_id = self._manager.register_callback(
+            self._post_step, IsaacEvents.POST_PHYSICS_STEP, order=100)
 
-    def _geometry(self, stage: Usd.Stage) -> tuple[_Part, ...]:
+    def _geometry(self, stage: Usd.Stage, robot_prim_path: str) -> tuple[_Part, ...]:
         """Cache static, authored triangle meshes from the visible robot subtree."""
         from pxr import Usd, UsdGeom, UsdPhysics
-        root = stage.GetPrimAtPath(self.robot_prim_path)
+        root = stage.GetPrimAtPath(robot_prim_path)
         if not root or not root.IsLoaded():
-            raise RuntimeError(f'Robot prim is unavailable: {self.robot_prim_path}')
+            raise RuntimeError(f'Robot prim is unavailable: {robot_prim_path}')
         meters_per_unit = self._meters_per_unit = UsdGeom.GetStageMetersPerUnit(stage)
         xforms = UsdGeom.XformCache(Usd.TimeCode.Default())
         parts = []
@@ -134,55 +121,39 @@ class IsaacRobotSelfFilter:
                 raise RuntimeError(f'Visible robot mesh has no rigid body: {prim.GetPath()}')
             rigid_world = _rigid_part(_world_meters(xforms.GetLocalToWorldTransform(body), meters_per_unit))
             mesh_world = _world_meters(xforms.GetLocalToWorldTransform(prim), meters_per_unit)
-            parts.append(_Part(str(prim.GetPath()), str(body.GetPath()), TriangleMesh(vertices, triangles),
+            parts.append(_Part(str(body.GetPath()), TriangleMesh(vertices, triangles),
                                np.linalg.inv(rigid_world) @ mesh_world))
         if not parts:
-            raise RuntimeError(f'Robot has no visible meshes: {self.robot_prim_path}')
+            raise RuntimeError(f'Robot has no visible meshes: {robot_prim_path}')
         return tuple(parts)
 
     def _bind(self, simulation_view) -> None:
         """Bind cached mesh bodies in the order returned by PhysX."""
+        if simulation_view is None:
+            raise RuntimeError('Waiting for an initialized physics view')
         paths = sorted({part.rigid_path for part in self._parts})
         view = simulation_view.create_rigid_body_view(paths)
-        if set(view.prim_paths) != set(paths):
-            self._model_error = 'Robot rigid-body paths changed; reinitialize self-filter'
-            raise RuntimeError(self._model_error)
+        if sorted(view.prim_paths) != paths:
+            raise RuntimeError('PhysX view does not match the cached robot rigid bodies')
         self._view, self._simulation_view = view, simulation_view
         self._body_indices = {path: i for i, path in enumerate(view.prim_paths)}
-
-    def _model_changed(self, notice: Usd.Notice.ObjectsChanged, sender: Usd.Stage) -> None:
-        """Invalidate cached surfaces, while allowing PhysX to move rigid bodies."""
-        root = self.robot_prim_path
-        geometry = {'points', 'faceVertexCounts', 'faceVertexIndices', 'holeIndices',
-                    'subdivisionScheme', 'visibility', 'purpose'}
-        for resync, paths in ((True, notice.GetResyncedPaths()), (False, notice.GetChangedInfoOnlyPaths())):
-            for path in paths:
-                prim_path, _, attribute = str(path).partition('.')
-                if not (prim_path == root or prim_path.startswith(root + '/') or
-                        root.startswith(prim_path.rstrip('/') + '/')):
-                    continue
-                static_transform = attribute.startswith('xformOp') and any(
-                    prim_path != part.rigid_path and prim_path.startswith(part.rigid_path + '/') and
-                    (part.path == prim_path or part.path.startswith(prim_path + '/')) for part in self._parts)
-                if ((resync and not attribute) or attribute in geometry or static_transform or
-                        attribute.startswith('xformOp:scale')):
-                    self._model_error = f'Robot model changed; reinitialize self-filter: {path}'
-                    self._history.clear()
-                    return
 
     def rebind_after_play(self) -> bool:
         """Refresh a replaced PhysX view without rebuilding meshes or sampling a pose."""
         self._assert_owner()
-        if self._closed or self._model_error:
-            raise RuntimeError(self.source_error)
-        current = self._manager.get_physics_sim_view()
-        if current is self._simulation_view:
-            return False  # Pause retains its view; the runtime already reset history.
+        if self._closed:
+            raise RuntimeError('Robot self-filter is closed')
+        try:
+            current = self._manager.get_physics_sim_view()
+            if current is not None and current is self._simulation_view:
+                return False  # Pause retains its view; the runtime already reset history.
+            self._bind(current)
+        except Exception as exc:
+            self._view = self._simulation_view = None
+            self._history.clear()
+            self._capture_error = str(exc)
+            raise
         self.reset_history()
-        if current is None:
-            self._capture_error = 'Waiting for an initialized physics view after Play'
-            raise RuntimeError(self._capture_error)
-        self._bind(current)
         return True
 
     def _record(self) -> None:
@@ -197,7 +168,7 @@ class IsaacRobotSelfFilter:
         self._capture_error = None
 
     def _post_step(self, step_dt: float) -> None:
-        if self._closed or self._model_error:
+        if self._closed or self._view is None:
             return
         try:
             self._record()
@@ -208,17 +179,18 @@ class IsaacRobotSelfFilter:
     @property
     def source_error(self) -> str | None:
         """Cached failure for the publication barrier; no SDK reads."""
-        return 'Robot self-filter is closed' if self._closed else self._model_error or self._capture_error
+        return 'Robot self-filter is closed' if self._closed else self._capture_error
 
     def _assert_owner(self) -> None:
         if threading.get_ident() != self._owner_thread:
             raise RuntimeError('Robot pose preparation requires its SDK owner thread')
 
     def reset_history(self) -> None:
-        """Discard old exposures at Stop/reset; leave permanent model errors intact."""
+        """Discard exposures from the previous simulation timeline."""
         self._assert_owner()
         self._history.clear()
-        self._capture_error = None
+        if self._view is not None:
+            self._capture_error = None
 
     def prepare(self, frames: Sequence[DepthFrame]) -> dict[str, RobotSnapshot]:
         """Prepare numerical mesh instances at each camera's exposure time."""
@@ -242,13 +214,10 @@ class IsaacRobotSelfFilter:
         return snapshots
 
     def close(self) -> None:
-        """Release only this adapter's subscriptions, never shared PhysX resources."""
+        """Deregister the owned post-physics callback and discard pose history."""
         if self._closed:
             return
         self._assert_owner()
         self._closed = True
-        if self._model_notice is not None:
-            self._model_notice.Revoke()
-        if self._callback_id is not None:
-            self._manager.deregister_callback(self._callback_id)
+        self._manager.deregister_callback(self._callback_id)
         self._history.clear()

@@ -34,6 +34,10 @@ Its workspace bounds define coverage. Voxelization, cuboid approximation and
 bounded obstacle selection are accepted limitations. Generalized mapping stays
 independent of Isaac, USD and Lula.
 
+The robot self-filter treats meshes, scale, link structure and mesh-to-body
+transforms as fixed for a runtime session. Reinitialize after editing the robot
+model. Rigid-body poses are sampled after each physics step.
+
 ## Simplicity and scope
 
 Follow [the refactoring guidelines](docs/refactoring-guidelines.md). Each module
