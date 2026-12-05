@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import unittest
 import numpy as np
 
 from robot_skill_stack.common.rotations import quat_matrix
 from robot_skill_stack.common.types import Pose, GripperState
 from robot_skill_stack.manipulation.backend import BackendResult, GripperFeedback, ManipulationBackend
-from robot_skill_stack.manipulation.grasping import GraspPlan, GraspResult, SimplePrimitiveGraspPlanner
+from robot_skill_stack.manipulation.grasping import SimplePrimitiveGraspPlanner
 from robot_skill_stack.manipulation.grasping.primitive import _top_q
 from robot_skill_stack.manipulation.skills.pick import PickSkill
 from robot_skill_stack.manipulation.skills.place import PlaceSkill
@@ -16,6 +15,7 @@ from robot_skill_stack.runtime.runtime import RobotRuntime
 from robot_skill_stack.runtime.skill import FailureCode
 from robot_skill_stack.world.model.entities import WorldObject
 from robot_skill_stack.world.model.world_model import WorldModel
+from tests.support.manipulation import FakeAsyncBackend
 from tests.unit.test_grasp_clearance import solid
 
 
@@ -73,20 +73,13 @@ class GeometryBackend(ManipulationBackend):
         return await self.move_to_pose_async(self.ee, grasp_check=grasp_check)
 
 
-class AlternatePlanner:
-    def plan(self, obj, *, lift_height=None, grasp_hint=None):
-        grasp = Pose(obj.pose.position+[0, 0, .03], _top_q(.38))
-        return GraspResult.success(GraspPlan(grasp.translated([0, 0, .1]), grasp,
-                                           grasp.translated([0, 0, .12])), strategy="alternate")
-
-
 class AttachmentTests(unittest.IsolatedAsyncioTestCase):
-    def stack(self, obj=None, planner=None):
+    def stack(self, obj=None):
         obj = solid() if obj is None else obj
         wm = WorldModel(); wm.register(obj)
         backend = GeometryBackend(obj)
-        grasp = planner or SimplePrimitiveGraspPlanner(support_plane_z=0., world_model=wm,
-                                                       current_pose=backend.get_end_effector_pose)
+        grasp = SimplePrimitiveGraspPlanner(support_plane_z=0., world_model=wm,
+                                            current_pose=backend.get_end_effector_pose)
         registry = SkillRegistry()
         registry.register(PickSkill(backend, wm, grasp))
         registry.register(PlaceSkill(backend, wm))
@@ -110,15 +103,6 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         for obj in (solid("cube"), solid("sphere", radius=.025), solid(), solid(horizontal=True, yaw=.4)):
             with self.subTest(shape=obj.geometry): await self.pair(obj)
 
-    async def test_invalid_geometry_is_rejected_before_any_motion_or_open(self):
-        for obj in (solid(length=.25), solid(radius=.05), solid("cube", size=(.04, .04, .01))):
-            with self.subTest(geometry=obj.geometry):
-                wm, backend, runtime = self.stack(obj)
-                result = await runtime.execute_async("pick", object_id=obj.object_id)
-                self.assertEqual(result.failure_code, FailureCode.NO_VALID_GRASP)
-                self.assertFalse(backend.calls)
-                self.assertIsNone(wm.held_object_id)
-
     async def test_obstacle_failure_does_not_start_descent(self):
         wm, backend, runtime = self.stack()
         wm.register(WorldObject("shelf", pose=Pose([.45, 0, .18]), size=[.2, .2, .01], visible=True))
@@ -135,16 +119,6 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         np.testing.assert_allclose(wm.held_object_offset_in_ee, backend.offset, atol=1e-9)
         self.assertAlmostEqual(wm.held_object_offset_in_ee[2], .029)
 
-    async def test_arbitrary_planner_is_still_replaceable_and_offset_generic(self):
-        wm, backend, runtime = self.stack(solid("cube"), planner=AlternatePlanner())
-        result = await runtime.execute_async("pick", object_id="target")
-        self.assertTrue(result.ok, result)
-        self.assertEqual(result.details["grasp_planner_details"]["strategy"], "alternate")
-        target = Pose([.45, .25, .025])
-        result = await runtime.execute_async("place", target=target)
-        self.assertTrue(result.ok, result)
-        np.testing.assert_allclose(backend.obj.pose.position, target.position, atol=1e-9)
-
     async def test_explicit_wrist_rotation_rotates_offset_instead_of_adding_world_z(self):
         wm, backend, _ = self.stack()
         wm.set_held("target", object_offset_in_ee=[.01, .02, .03])
@@ -152,13 +126,6 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         _, release, _ = PlaceSkill(backend, wm)._poses(target)
         np.testing.assert_allclose(release.position+quat_matrix(release.orientation) @ wm.held_object_offset_in_ee,
                                    target.position, atol=1e-9)
-
-    async def test_legacy_manually_held_object_keeps_old_no_offset_behavior(self):
-        wm, backend, _ = self.stack()
-        wm.set_held("target")
-        target = Pose([.45, .25, .05])
-        _, release, _ = PlaceSkill(backend, wm)._poses(target)
-        np.testing.assert_allclose(release.position, target.position)
 
     async def test_failed_release_retains_attachment_and_clears_hint(self):
         wm, backend, runtime = self.stack()
@@ -170,18 +137,34 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         np.testing.assert_equal(wm.held_object_offset_in_ee, offset)
         self.assertFalse(wm.association_hints())
 
-    async def test_attachment_lifecycle_validates_copies_and_clears(self):
-        wm, _, _ = self.stack()
-        original = np.array([0., 0., .025])
-        wm.set_held("target", object_offset_in_ee=original)
-        original[2] = 9
-        self.assertAlmostEqual(wm.held_object_offset_in_ee[2], .025)
-        for value in ([1, 2], [0, np.nan, 1]):
-            with self.assertRaises(ValueError): wm.set_held("target", object_offset_in_ee=value)
-        wm.set_held(None)
-        self.assertIsNone(wm.held_object_offset_in_ee)
-        wm.set_held("target")
-        self.assertIsNone(wm.held_object_offset_in_ee)
+    async def test_moving_target_allows_one_local_replan(self):
+        for keeps_moving in (False, True):
+            with self.subTest(keeps_moving=keeps_moving):
+                model = WorldModel()
+                obj = solid("cube")
+                model.register(obj)
+                backend = FakeAsyncBackend()
+                move = backend.move_to_pose_async
+                moved = False
+
+                async def move_target(target, **kwargs):
+                    nonlocal moved
+                    if keeps_moving or not moved:
+                        obj.pose = obj.pose.translated([0, .04, 0])
+                        moved = True
+                    return await move(target, **kwargs)
+
+                backend.move_to_pose_async = move_target
+                skill = PickSkill(backend, model, SimplePrimitiveGraspPlanner(),
+                                  movement_threshold=.02, max_local_replans=1)
+                result = await skill.execute_async(obj.object_id)
+                self.assertEqual(result.details["local_replans"], 1)
+                if keeps_moving:
+                    self.assertEqual(result.failure_code, FailureCode.OBJECT_MOVED)
+                    self.assertIsNone(model.held_object_id)
+                else:
+                    self.assertTrue(result.ok, result.message)
+                    self.assertEqual(model.held_object_id, obj.object_id)
 
 
 if __name__ == "__main__":

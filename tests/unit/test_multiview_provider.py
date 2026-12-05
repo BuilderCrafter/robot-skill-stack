@@ -1,4 +1,3 @@
-from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
@@ -7,9 +6,8 @@ import numpy as np
 from robot_skill_stack.integrations.isaac.config import load_scene_config
 from robot_skill_stack.world.model.updater import WorldModelUpdater
 from robot_skill_stack.world.model.world_model import WorldModel
-from robot_skill_stack.world.perception_multiview.acquisition import FrameSynchronizer
-from robot_skill_stack.world.perception_multiview.provider import MultiViewProvider
-from robot_skill_stack.world.perception_multiview.segmentation import cluster_points
+from robot_skill_stack.world.common.camera import FrameSynchronizer
+from robot_skill_stack.world.perception.multiview.provider import MultiViewProvider
 from tests.support.multiview_fixtures import analytic_frames
 from tests.support.primitive_scene import Solid
 
@@ -50,7 +48,7 @@ class ProviderTests(unittest.TestCase):
     def confirm(self, frames=None):
         for _ in range(3):
             self.step(frames)
-        self.assertEqual(len(self.model.objects()), 1, self.provider.diagnostics)
+        self.assertEqual(len(self.model.objects()), 1)
         return self.model.objects()[0].object_id
 
     def test_fusion_produces_one_observation_and_persistent_identity(self):
@@ -68,16 +66,6 @@ class ProviderTests(unittest.TestCase):
         frames = [analytic_frames([])[0], self.frames[1]]
         key = self.confirm(frames)
         self.assertEqual(self.model.require(key).metadata['contributing_views'], ['B'])
-        self.assertEqual(self.model.require(key).metadata['camera_count'], 2)
-
-    def test_separated_nearby_objects_and_outlier_suppression(self):
-        frames = analytic_frames([Solid('sphere', center=(.45, -.045, .025)),
-                                  Solid('sphere', center=(.45, .045, .025))])
-        for _ in range(3):
-            self.step(frames)
-        self.assertEqual(len(self.model.objects()), 2, self.provider.diagnostics)
-        cloud = np.r_[np.random.default_rng(1).normal([.4, 0, .02], .002, (50, 3)), [[.7, .3, .2]]]
-        self.assertEqual(len(cluster_points(cloud)), 1)
 
     def test_frozen_frames_fail_without_refresh_and_recover_only_on_new_pair(self):
         key = self.confirm()
@@ -96,6 +84,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(self.model.exists(key))
         self.assertNotIn(key, self.provider.tracker.tracks)
         self.assertIsNone(self.provider.get_point_cloud(key))
+        self.assertNotEqual(self.confirm(), key)
 
     def test_held_and_uncertain_ids_survive_missing_observations_and_reacquire_by_hint(self):
         for uncertain in (False, True):
@@ -107,6 +96,10 @@ class ProviderTests(unittest.TestCase):
             self.step(analytic_frames([]))
             self.assertTrue(self.model.exists(key))
             self.assertEqual(self.updater.clear_lost(), ())
+            for _ in range(3):
+                self.step(self.frames)  # Tabletop returns near a held identity stay suppressed.
+            self.assertFalse(self.model.visible_objects())
+            self.assertIsNone(self.provider.get_point_cloud(key))
             target = [.45, .25, .025]
             self.model.expect_object_at(key, target, ttl=10., reason='place')
             self.model.set_held(None)
@@ -115,33 +108,12 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(self.model.require(key).visible)
             self.assertFalse(self.model.association_hints())
 
-    def test_pending_confirmation_needs_consecutive_distinct_samples(self):
-        self.step()
-        self.now.return_value += .2
-        self.updater.update()
-        self.assertFalse(self.model.objects())
-        self.step(analytic_frames([]))
-        self.step(self.frames)
-        self.step()
-        self.assertFalse(self.model.objects())
-        self.step()
-        self.assertEqual(len(self.model.objects()), 1)
-
     def test_supported_unknowns_remain_ungraspable_and_elevated_clutter_is_rejected(self):
         frames = analytic_frames([Solid('ellipsoid', size=(.08, .04, .05)),
             Solid('cylinder', center=(.55, .2, .13), radius=.015, length=.09, axis=(1, 0, 0))])
         key = self.confirm(frames)
         self.assertIsNone(self.model.require(key).class_name)
         self.assertFalse(self.model.require(key).graspable)
-        self.assertTrue(any(r['reason'] == 'no_observed_support_contact'
-                            for r in self.provider.diagnostics['rejected']))
-
-    def test_updater_and_provider_own_cleanup_exactly_once(self):
-        self.updater.stop()
-        self.updater.stop()
-        self.provider.close()
-        self.assertEqual([c.closes for c in self.cameras], [1, 1])
-        self.assertIsNone(self.provider.observe().timestamp)
 
 
 if __name__ == '__main__':

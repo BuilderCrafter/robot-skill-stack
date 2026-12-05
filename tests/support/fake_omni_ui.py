@@ -1,4 +1,4 @@
-"""Recording widgets for callback/layout tests. This is NOT an OmniUI renderer."""
+"""Minimal OmniUI widget models for SDK-free extension callback tests."""
 from __future__ import annotations
 
 import asyncio
@@ -41,29 +41,14 @@ class ComboModel:
     def get_item_value_model(self): return self.value
 
 
-class Length(float):
-    """Test-only numeric storage; native widget setters require a Length object."""
-
-
-class Pixel(Length):
-    pass
-
-
-class Fraction(Length):
-    pass
-
-
-class RecordingUI(ModuleType):
-    def __init__(self, *, defer_builds=False):
+class FakeUI(ModuleType):
+    def __init__(self):
         super().__init__('omni.ui')
-        self.in_event = False
-        self.defer_builds = defer_builds
-        self.nodes, self.stack = [], []
         self.Alignment = SimpleNamespace(LEFT_CENTER=0, RIGHT_CENTER=1, CENTER=2)
         self.ScrollBarPolicy = SimpleNamespace(SCROLLBAR_ALWAYS_OFF=0, SCROLLBAR_AS_NEEDED=1)
         self.FillPolicy = SimpleNamespace(PRESERVE_ASPECT_FIT=0)
         self.Direction = SimpleNamespace(TOP_TO_BOTTOM=0, LEFT_TO_RIGHT=1)
-        self.Length, self.Pixel, self.Fraction = Length, Pixel, Fraction
+        self.Pixel = self.Fraction = float
         for kind in ('Window', 'Frame', 'HStack', 'VStack', 'ZStack', 'ScrollingFrame', 'Spacer',
                      'Label', 'Rectangle', 'Button', 'Circle', 'Image', 'Separator', 'FloatField',
                      'StringField', 'ComboBox'):
@@ -74,78 +59,28 @@ class RecordingUI(ModuleType):
             return Widget(self, kind, args, kwargs)
         return create
 
-    def find(self, kind=None, **properties):
-        return [node for node in self.nodes if not node.destroyed and (kind is None or node.kind == kind)
-                and all(getattr(node, k, None) == v for k, v in properties.items())]
-
-    def draw_cycle(self):
-        """Model deferred builds and zero-height rejection, NOT pixel layout or rendering."""
-        built = 0
-        for node in tuple(self.nodes):
-            if node.destroyed or not node._pending_build:
-                continue
-            ancestor, visible = node, True
-            while ancestor is not None:
-                if not ancestor.visible or (ancestor.kind == 'Frame' and getattr(ancestor, 'height', None) == 0):
-                    visible = False
-                    break
-                ancestor = ancestor.parent
-            if visible:
-                node._build()
-                built += 1
-        return built
-
 
 class Widget:
     def __init__(self, ui, kind, args, kwargs):
-        self.ui, self.kind, self.args = ui, kind, args
-        self.children, self.rebuilds = [], 0
-        self.destroyed = self._pending_build = False
+        self.destroyed = False
         self._visible, self.visibility_callback = True, None
-        self.enabled, self.style, self.tooltip, self.name = True, {}, '', ''
-        self.scroll_y = 0.
+        self.enabled = True
         self.text = args[0] if args else ''
         self.model = ComboModel(args[0]) if kind == 'ComboBox' else ValueModel()
-        self.parent = ui.stack[-1] if ui.stack and kind != 'Window' else None
-        if self.parent:
-            self.parent.children.append(self)
-        ui.nodes.append(self)
-        # Constructor keywords accept scalars; later property assignments do not.
         for name, value in kwargs.items():
-            if name in ('height', 'width') and kind != 'Window' and not isinstance(value, Length):
-                value = Pixel(value)
             setattr(self, name, value)
         self.build_fn = kwargs.get('build_fn')
         if kind == 'Window':
-            with self:
-                self.frame = ui.Frame()
-        if self.build_fn:
-            self.rebuild()
-
-    def __setattr__(self, name, value):
-        if (name in ('height', 'width') and getattr(self, 'kind', 'Window') != 'Window'
-                and not isinstance(value, Length)):
-            raise TypeError(f'{name} setter expects omni.ui.Length; got {type(value).__name__}: {value!r}')
-        object.__setattr__(self, name, value)
+            self.frame = ui.Frame()
+        self.rebuild()
 
     def __enter__(self):
-        self.ui.stack.append(self)
         return self
 
     def __exit__(self, *exc):
-        assert self.ui.stack.pop() is self
+        pass
 
     def rebuild(self):
-        self.rebuilds += 1
-        self._pending_build = True
-        if not self.ui.defer_builds:
-            self._build()
-
-    def _build(self):
-        self._pending_build = False
-        for child in self.children:
-            child.destroy()
-        self.children = []
         if self.build_fn:
             with self:
                 self.build_fn()
@@ -162,30 +97,18 @@ class Widget:
             self.visibility_callback(value)
 
     def destroy(self):
-        if self.kind == 'Window' and self.ui.in_event:
-            raise RuntimeError('Container::destroy during a UI event')
         self.destroyed = True
-        for child in self.children:
-            child.destroy()
-
-    def click(self):
-        if self.enabled:
-            self.ui.in_event = True
-            try:
-                self.clicked_fn()
-            finally:
-                self.ui.in_event = False
 
 
 @contextmanager
-def extension_environment(*, defer_builds=False):
+def extension_environment():
     owned_loop = None
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         owned_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(owned_loop)
-    ui = RecordingUI(defer_builds=defer_builds)
+    ui = FakeUI()
     omni, ext, kit, app = (ModuleType(n) for n in ('omni', 'omni.ext', 'omni.kit', 'omni.kit.app'))
     omni.ext, omni.kit, omni.ui = ext, kit, ui
     kit.app, ext.IExt = app, object

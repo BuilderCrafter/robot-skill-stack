@@ -1,144 +1,65 @@
-# Perception V1 — geometry-based RGB-D primitives
+# Semantic perception
 
-Perception V1 is the default geometry-based world-state source. It discovers
-separated tabletop objects and fits cubes/boxes, spheres, and upright or lying
-cylinders without Isaac semantic labels.
+Both depth-based providers discover tabletop primitives and publish `ObjectObservation` records in
+the world frame. A record carries a persistent ID, pose, size, class when known, and measured
+primitive geometry. Skills and the GUI read the resulting WorldModel. The independent ground-truth
+provider can publish the same contract from authored objects.
+[Observation types](../robot_skill_stack/world/model/observations.py)
 
-## Runtime architecture
+| `world.provider` | Input | Best supported use |
+|---|---|---|
+| `perception` (V1) | One fixed RGB-D camera | Separated, support-plane objects in the playground. This is the default cube manipulation setup. |
+| `multi_view` | One or more distinct calibrated cameras | Multiple viewpoints of boxes, spheres and upright or lying cylinders. The demonstration uses two 640×480 views. |
+| `ground_truth` | Configured USD object root and optional overrides | Known scene identities and poses for reference or controlled manipulation. |
 
-```text
-RGB-D camera
-   ↓
-PerceptionFrame
-   ↓
-DepthObjectDiscoverer
-   - workspace filter
-   - support-plane removal
-   - connected components
-   - position + size estimate
-   ↓
-PrimitiveEstimator
-   - box, sphere, upright/lying cylinder fits
-   - unsupported or ambiguous geometry remains unknown
-   ↓
-ObjectTracker
-   - persistent object_N identity
-   - position/size association
-   - held-object retention
-   - action-derived association hints
-   ↓
-ObjectObservation[]
-   ↓
-WorldModelUpdater
-   ↓
-WorldModel
-```
+## From depth to geometry
 
-Ground truth implements the same `WorldObservationProvider` contract and remains
-an oracle/reference provider. `[world].provider` swaps between `ground_truth`
-and `perception` without changing skills, behavior trees, or the runtime API.
-The setup's `[scene]` supplies workspace bounds and support-plane height.
-Discovery, tracking and fitting thresholds use the existing Python defaults;
-the former algorithm-tuning TOML sections are removed. RGB-D startup validates
-only the robot and camera prims, without requiring ground-truth object IDs,
-sizes or wrappers. See [configuration](configuration.md).
+The geometric input is image-plane depth in meters, pinhole intrinsics and a camera-to-world
+transform. Camera coordinates point right, down and forward. Back-projection scales the calibrated
+pixel direction by depth, then transforms the point into the world frame. V1 uses its integer pixel
+coordinates. Multiview projects at half-pixel centers. Both crop to the scene workspace and remove
+the support plane. RGB-D detection uses measured surfaces without fixture IDs or authored object
+dimensions.
 
-V1 uses the current `PrimitiveEstimator` geometry as the class label. Unused
-semantic voting/history has been removed. One greedy distance/size association
-pass gives placement hints priority over ordinary proximity. Three consecutive
-fresh detections confirm an ID; only complete detections refresh it. Partial
-occlusion can therefore hide objects sooner, while confirmed IDs remain
-available for reacquisition until the updater expires them.
+**V1.** The discoverer groups eight-connected foreground pixels that are also near each other in 3D.
+Each component supplies an image mask and a set of world-space points for fitting. Size, compactness
+and proximity to the support plane constrain which candidates can become tracks. The primitive
+estimator fits box, sphere and cylinder models and can return unknown for ambiguous geometry. The
+provider can recover a visible object's mask or cloud on request. Only the object estimate goes into
+the persistent model. [V1 implementation](../robot_skill_stack/world/perception/v1)
 
-## Observation ownership
+**Multiview.** Each configured camera must supply a distinct exposure within the allowed time skew.
+The processor subsamples depth, crops the points and voxelizes each view before fusing and
+voxelizing the combined cloud. Coarse 3D clusters are refined using metric connectivity. Competing
+primitive fits can explain a component as one solid or separate sufficiently supported objects.
+Overlapping or unresolved components can remain unknown. The default profile uses stride 2 and 2 mm
+voxels, with a 12,000-point fused-cloud limit.
+[Processor](../robot_skill_stack/world/perception/multiview/provider.py) ·
+[Segmentation](../robot_skill_stack/world/perception/multiview/segmentation.py)
 
-Sources implement `observe(context) -> ObservationBatch`, `forget(id)` and
-`close()`. A fresh batch has a strictly increasing local monotonic timestamp;
-a fresh frame with no accepted objects has an empty observation list. No new
-camera token or missing depth returns a batch without a timestamp, not cached
-observations. Errors raise and the updater records the source failure.
+**Geometry qualification.** A shape label alone does not establish grasp dimensions. Multiview
+checks surface coverage, agreement between views and measured extents. For yaw-aligned boxes,
+projected depth transitions and visible side planes constrain the horizontal edges. Top and low-side
+samples constrain height relative to the support. Cylinders require curvature and evidence for the
+relevant caps or endpoints. A recognized shape can remain ungraspable when a bound is hidden. Fit
+confidence is a model score.
+[Primitive fitting](../robot_skill_stack/world/perception/multiview/fitting.py) ·
+[Box qualification](../robot_skill_stack/world/perception/multiview/observability.py)
 
-Only `WorldModelUpdater` applies observations, marks missing/stale objects
-invisible and coordinates expiration with source forgetting. It uses a 1 s
-freshness budget and the existing `[world].stale_object_ttl` (15 s by default).
-The source adapter owns its camera. WorldModel keeps cached state, attachments
-and placement hints; GUI refresh does not perform lifetime maintenance.
+## Identity, freshness and limits
 
-Health is `waiting`, `fresh`, `stale` or `failed`. The 1 s freshness budget uses
-the local monotonic clock, so health ages even while physics is paused. Old,
-repeated or future batch timestamps do not refresh state; source exceptions
-immediately invalidate visibility and remain failed until a new valid sample.
-Pick/Place and observation-dependent tasks reject unhealthy sources; Home/Move
-retain their readiness/held-state guards. Cached row visibility can remain
-unchanged while paused until the updater next runs; it is not fresh evidence.
+Both trackers confirm a new ID after three consecutive detections and use one-to-one association.
+Held IDs are protected. A short-lived placement hint helps reacquire an object after transport while
+its measured pose continues to come from observations. The updater admits increasing, fresh
+timestamps for the current context. An empty fresh batch and the absence of a new exposure have
+different meanings. Missing or stale objects lose visibility, and unprotected records expire after
+the configured retention period (15 s by default).
+[WorldModel updater](../robot_skill_stack/world/model/updater.py)
 
-Confirmed objects without measurements remain invisible until reacquired or
-expired. Missing pending tracks are dropped; confirmed RGB-D tracks persist
-until updater forgetting. Held/uncertain attachments and active placement hints
-protect their IDs from expiry and Clear Lost. Expiration coordinates WorldModel
-removal and source `forget(id)`, preventing independent lifetime rules. Ground
-truth follows the same expiry rules when observations stop; its scene-defined
-IDs return with the next valid sample. Never-observed test records can expire
-immediately and must not be used as permanent runtime state.
-
-## Manipulation boundary
-
-Perception answers where an object is and what geometry is currently observed.
-
-Isaac bootstrap selects `SimplePrimitiveGraspPlanner`, which handles supported
-primitives with conservative top-down grasps. Unknown geometry is not guessed.
-
-Physical grasp success is verified by the manipulation backend from Franka
-gripper feedback rather than requiring the object to remain visually observable
-inside the gripper.
-
-While a held object is occluded, its persistent track is retained. During Place,
-the WorldModel publishes a short-lived expected-position association hint. The
-tracker can use that prior to reacquire the same object ID after robot-mediated
-transport instead of incorrectly spawning a new ID.
-
-The expected pose is never written into the measured object pose; it is only an
-association prior.
-
-## Geometry storage
-
-The WorldModel does not store masks or point clouds.
-
-The tracker owns the latest short-lived mask. The perception provider keeps the
-latest RGB-D frame and exposes lazy geometry access:
-
-```python
-provider.get_mask(object_id)
-provider.get_point_cloud(object_id)
-```
-
-The point cloud is generated only when requested and is not persisted.
-
-## V1 assumptions
-
-- fixed external RGB-D camera
-- flat configured support plane
-- small number of separated supported primitives within configured size bounds
-- no stacked/touching objects
-- box yaw and cylinder axis are fitted; arbitrary 6D geometry is not supported
-- simple top-down parallel-gripper grasping
-
-Deferred work includes arbitrary-object 6D geometry, learned/general grasp
-planning, difficult occlusion, touching/stacked segmentation, and robust
-large-scale multi-object re-identification.
-The current single greedy association pass can confuse crossing similar objects;
-geometry labels are current measurements, without semantic-history voting.
-
-## Validation
-
-```bash
-python3 scripts/run_all_regressions.py --unit-only
-python3 scripts/run_all_regressions.py --group isaac --artifacts-dir outputs/regressions
-```
-
-Offline tests cover primitive fits, uncertainty rejection, tracking, lazy geometry,
-and manipulation logic. The Isaac group retains the original
-cube discovery and manipulation acceptance scenarios, including multiple objects,
-gripper verification and same-ID reacquisition after placement. Physical sphere
-and cylinder manipulation still requires the workstation smoke checks.
-See `validation.md` for group requirements and failure/result handling.
+The one-second semantic freshness limit matters during motion. In the retained two-camera check, all
+four objects had accurate static geometry, yet the large sphere disappeared from the WorldModel's
+visible set between publications. One camera is supported, but a gripper can hide the only view of
+an edge or object. Touching or stacked objects, arbitrary orientations and crossing similar objects
+remain difficult. Semantic detection has no general robot-return filter. Full multiview Pick/Place
+remains unvalidated. [Native acceptance](validation.md) ·
+[Historical viewpoint comparisons](history.md)

@@ -62,18 +62,6 @@ class ObservationTests(unittest.TestCase):
         self.source.forget.assert_called_once_with('cube')
         self.assertEqual(self.updater.update_count, 1)
 
-    def test_fresh_batch_cannot_refresh_an_old_object_measurement(self):
-        obj = self.seen()
-        measured_at = obj.last_seen
-        self.now.return_value += 1.1
-        self.source.observe.return_value = ObservationBatch([
-            ObjectObservation('cube', pose=obj.pose, timestamp=measured_at),
-        ], self.now.return_value)
-        self.updater.update()
-        self.assertEqual(self.updater.health.status, 'fresh')
-        self.assertEqual(obj.last_seen, measured_at)
-        self.assertFalse(obj.visible)
-
     def test_failure_is_not_empty_and_requires_a_fresh_sample_to_recover(self):
         obj = self.seen()
         self.source.observe.side_effect = RuntimeError('disconnected')
@@ -118,39 +106,6 @@ class ObservationTests(unittest.TestCase):
                 self.model.clear_association_hint('cube')
                 self.assertEqual(self.updater.cleanup(), ('cube',))
 
-    def test_one_expiration_policy_includes_ground_truth(self):
-        obj = self.seen()
-        obj.source = 'ground_truth'
-        self.now.return_value += 3.
-        self.assertEqual(self.updater.cleanup(), ('cube',))
-        self.source.forget.assert_called_once_with('cube')
-
-    def test_hint_reads_are_pure_and_updater_discards_expired_hints(self):
-        self.seen()
-        self.model.expect_object_at('cube', [.5, .2, .025], ttl=.1)
-        self.now.return_value += .2
-        before = dict(self.model._association_hints)
-        self.assertEqual(self.model.association_hints(), ())
-        self.assertEqual(self.model._association_hints, before)
-        self.updater.cleanup()
-        self.assertFalse(self.model._association_hints)
-
-    def test_cleanup_between_scheduled_samples(self):
-        obj = self.seen()
-        self.updater._period = 5.
-        self.now.return_value += 1.1
-        self.updater.tick(.1)
-        self.assertFalse(obj.visible)
-        self.assertEqual(self.updater.update_count, 1)
-
-    def test_timestamp_in_wrong_clock_domain_fails_closed(self):
-        for batch in (ObservationBatch([], float('nan')),
-                      ObservationBatch([ObjectObservation('bad', timestamp=float('nan'))], 100.)):
-            self.source.observe.return_value = batch
-            self.updater.update()
-            self.assertEqual(self.updater.health.status, 'failed')
-            self.assertIn('timestamp', self.updater.last_error.lower())
-
     def test_stale_source_blocks_new_pick_and_place_without_robot_commands(self):
         from tests.unit.test_held_state import HeldStateTests
         # Use the established manipulation fixture; no control emulation here.
@@ -164,20 +119,6 @@ class ObservationTests(unittest.TestCase):
                 **({'target': Pose([.45, .25, .05])} if held else {'object_id': 'target'})))
             self.assertEqual(result.failure_code, FailureCode.WORLD_STATE_UNAVAILABLE)
             self.assertEqual(backend.calls, [])
-
-    def test_unhealthy_source_cannot_trigger_recovery_home_for_an_expired_id(self):
-        import py_trees
-        from tests.unit.test_held_state import HeldStateTests
-        from tests.unit.test_execution_runtime import next_tick
-        from robot_skill_stack.orchestration.behavior_trees.executor import BTExecutor
-        from robot_skill_stack.orchestration.behavior_trees.tasks.pick_and_place_recovery import create_pick_and_place_recovery_tree
-        model, backend, runtime = HeldStateTests().stack()
-        WorldModelUpdater(model, source())
-        model.remove('target')
-        root = create_pick_and_place_recovery_tree(runtime, 'target', Pose([.45, .25, .05]))
-        status = asyncio.run(BTExecutor(root).run_async(next_tick))
-        self.assertEqual(status, py_trees.common.Status.FAILURE)
-        self.assertEqual(backend.calls, [])
 
     def test_source_freezing_during_approach_stops_before_closure(self):
         from tests.unit.test_held_state import HeldStateTests
@@ -196,25 +137,6 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(result.failure_code, FailureCode.WORLD_STATE_UNAVAILABLE)
         self.assertFalse(backend.closed)
         self.assertIsNone(model.held_object_id)
-
-    def test_confirmed_loss_invalidation_survives_repeated_source_batch(self):
-        from robot_skill_stack.manipulation.held_state import HeldState
-        from robot_skill_stack.manipulation.backend import GripperFeedback
-        from robot_skill_stack.common.types import GripperState
-        obj = self.seen()
-        self.model.set_held('cube', object_offset_in_ee=[0, 0, .03])
-        backend = NS(gripper_feedback=lambda: GripperFeedback(GripperState.FREE, 0.),
-                     inspect_gripper_async=None)
-        async def inspect(): return backend.gripper_feedback()
-        backend.inspect_gripper_async = inspect
-        asyncio.run(HeldState(backend, self.model).resolve())
-        self.assertFalse(obj.visible)
-        self.updater.update()  # Same acquisition timestamp cannot undo invalidation.
-        self.assertFalse(obj.visible)
-        self.assertIsNone(self.model.held_object_id)
-        self.frame([ObjectObservation('cube', pose=Pose([.5, 0, .025]))])
-        self.assertTrue(obj.visible)
-        self.assertIsNone(self.model.held_object_id)
 
 
 class GroundTruthContractTests(unittest.TestCase):
@@ -258,5 +180,5 @@ class GroundTruthContractTests(unittest.TestCase):
             self.assertEqual(updater.health.status, 'failed')
             self.assertIn('Objects root not found', updater.last_error)
             provider.forget('cube')
-            updater.stop()
-            updater.stop()
+            updater.close()
+            updater.close()

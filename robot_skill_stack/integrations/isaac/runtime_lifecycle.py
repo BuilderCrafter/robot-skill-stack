@@ -2,6 +2,12 @@
 import builtins
 
 
+async def warm_cameras(app):
+    """Allow initialized render products and annotators to receive their first frames."""
+    for _ in range(60):
+        await app.next_update_async()
+
+
 class PhysicsCallbackScope:
     def __init__(self, world):
         self.world, self.owned = world, {}
@@ -11,16 +17,17 @@ class PhysicsCallbackScope:
         value = getattr(self.world, '_physics_functions', None)
         return value if isinstance(value, dict) else {}
 
-    def physics_callback_exists(self, name):
-        return self.world.physics_callback_exists(name) or name in self._retained()
-
     def add_physics_callback(self, name, callback_fn):
-        if self.physics_callback_exists(name):
+        if self.world.physics_callback_exists(name) or name in self._retained():
             raise RuntimeError(f'Physics callback {name!r} is still owned by another runtime; restart Isaac')
-        self.world.add_physics_callback(name, callback_fn=callback_fn)
-        if not self.world.physics_callback_exists(name):
-            raise RuntimeError(f'Physics callback {name!r} was not registered')
         self.owned[name] = callback_fn
+        try:
+            self.world.add_physics_callback(name, callback_fn=callback_fn)
+            if not self.world.physics_callback_exists(name):
+                raise RuntimeError(f'Physics callback {name!r} was not registered')
+        except BaseException:
+            self.remove_physics_callback(name)
+            raise
 
     def remove_physics_callback(self, name):
         fn = self.owned.pop(name, None)

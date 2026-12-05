@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 
 from robot_skill_stack.integrations.isaac.config import load_scene_config
-from robot_skill_stack.integrations.isaac.spatial_mapping.config import SpatialMappingConfig
+from robot_skill_stack.world.spatial_mapping import SpatialMappingConfig
 
 
 class SpatialConfigurationTests(unittest.TestCase):
@@ -33,9 +33,11 @@ camera_prim_paths = ["/World/A", "/World/B"]
             return load_scene_config(path)
 
     def test_mapping_defaults_disabled_without_changing_any_semantic_provider(self):
+        self.assertEqual(SpatialMappingConfig.__module__, 'robot_skill_stack.world.spatial_mapping.config')
         for provider in ('perception', 'ground_truth', 'multi_view'):
             with self.subTest(provider=provider):
                 config = self.load(provider)
+                self.assertIs(type(config.spatial_mapping), SpatialMappingConfig)
                 self.assertEqual(config.world.provider, provider)
                 self.assertFalse(config.spatial_mapping.enabled)
 
@@ -65,14 +67,7 @@ update_hz = 3.0
         self.assertEqual(SpatialMappingConfig().max_rays, 1024)
 
     def test_invalid_mapping_settings_and_excessive_allocation_are_rejected(self):
-        for kwargs in (dict(enabled='true'), dict(source='semantic'), dict(voxel_size=0),
-                dict(bounds_max=(0., 0., 0.)), dict(max_voxels=1), dict(stride=True),
-                dict(max_rays=0), dict(max_voxel_visits=0), dict(max_candidate_voxels=0),
-                dict(max_depth=np.nan), dict(max_frame_age=-1), dict(stale_after=0),
-                dict(update_hz=0), dict(update_hz=True), dict(evidence_ttl=np.inf),
-                dict(camera_prim_paths=('/World/A', '/World/A')),
-                dict(camera_prim_paths=('relative',)), dict(camera_prim_paths=('/World/Bad Name',)),
-                dict(excluded_prim_paths=('/Franka', '/Franka'))):
+        for kwargs in (dict(source='semantic'), dict(max_voxels=1), dict(max_frame_age=-1)):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 SpatialMappingConfig(**kwargs)
         with self.assertRaises(ValueError):

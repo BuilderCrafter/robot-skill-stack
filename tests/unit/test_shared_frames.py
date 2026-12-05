@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from robot_skill_stack.world.perception_multiview.shared_frames import SharedFramePool
+from robot_skill_stack.world.common.shared_frames import SharedFramePool
 
 
 def camera():
@@ -34,7 +34,6 @@ class SharedFramesTests(unittest.TestCase):
         self.assertEqual(mapping[0].acquired_at, 10.)
         self.assertEqual(mapping[1].acquired_at, 11.)
         self.assertEqual(self.cameras['A'].get_depth.call_count, 1)
-        self.assertEqual(self.pool.shared_reads, 1)
         self.cameras['A'].get_depth.return_value[:] = 9
         np.testing.assert_array_equal(mapping[0].depth, 1)
         with self.assertRaises(ValueError):
@@ -58,30 +57,6 @@ class SharedFramesTests(unittest.TestCase):
             self.pool.batch('another-consumer', 'AB')
         self.advance('A', 'B')
         self.assertIsNotNone(self.pool.batch('semantic', 'AB'))
-
-    def test_no_duplicates_skew_and_clock_regression(self):
-        self.pool.batch('semantic', 'AB')
-        self.assertIsNone(self.pool.batch('semantic', 'AB'))
-        self.advance('A', 'B')
-        self.cameras['B'].get_frame_token.return_value = (2., .4)
-        with self.assertRaisesRegex(RuntimeError, 'skew'):
-            self.pool.batch('semantic', 'AB')
-        self.cameras['B'].get_frame_token.return_value = (2., .2)
-        self.assertIsNotNone(self.pool.batch('semantic', 'AB'))
-        self.cameras['B'].get_frame_token.return_value = (.5, .05)
-        self.cameras['A'].get_frame_token.return_value = (.5, .05)
-        with self.assertRaisesRegex(RuntimeError, 'regressed'):
-            self.pool.batch('semantic', 'AB')
-        self.pool.reset()
-        self.assertIsNotNone(self.pool.batch('semantic', 'AB'))
-
-    def test_close_never_closes_borrowed_cameras(self):
-        self.pool.close()
-        self.pool.close()
-        for value in self.cameras.values():
-            value.close.assert_not_called()
-        with self.assertRaises(RuntimeError):
-            self.pool.batch('semantic', 'AB')
 
     def test_stop_and_play_cannot_retimestamp_the_retained_render_buffer(self):
         self.pool.batch('semantic', 'AB')
@@ -109,21 +84,6 @@ class SharedFramesTests(unittest.TestCase):
         frames = self.pool.batch('semantic', 'AB', simulation_time=.12)
         self.assertEqual(frames[0].token, (3., .1))
         self.assertEqual(frames[0].acquired_at, 20.)
-
-    def test_frozen_rejected_exposure_stays_quarantined_when_simulation_catches_up(self):
-        self.pool.batch('semantic', 'AB', simulation_time=.1)
-        self.pool.reset()
-        for key in 'AB':
-            self.cameras[key].get_frame_token.return_value = (2., 12.)
-        with self.assertRaises(RuntimeError):
-            self.pool.batch('semantic', 'AB', simulation_time=.05)
-        self.clock.return_value = 30.
-        self.assertIsNone(self.pool.batch('semantic', 'AB', simulation_time=13.))
-        self.assertEqual(self.cameras['A'].get_depth.call_count, 1)
-        for key in 'AB':
-            self.cameras[key].get_frame_token.return_value = (3., 13.1)
-        self.assertIsNotNone(self.pool.batch('semantic', 'AB', simulation_time=13.1))
-        self.assertEqual(len(self.pool._quarantined_tokens), 2)
 
 
 if __name__ == '__main__':

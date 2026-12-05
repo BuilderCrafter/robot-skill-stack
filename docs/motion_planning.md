@@ -1,86 +1,58 @@
 # Motion planning
 
-Direct RMPflow is the default and preserves ordinary manipulation. Static GT
-Lula RRT is the validated global option. Frozen RGB-D RRT is experimental and
-explicitly selected at initialization; it uses the same planner and executor.
+The Franka backend selects one motion strategy at initialization. **Direct** is the default for
+Home, MoveToPose, Pick and Place. **Global** plans empty-gripper, free-space moves in a static
+environment. Both receive world-frame targets and report measured completion to the same skills.
+Home targets the tool pose captured at startup.
+[Strategy selection](../robot_skill_stack/integrations/isaac/manipulation/factory.py)
 
-## Configuration
+## Direct RMPflow
 
-For static GT, set `[motion]` to `strategy = "global"`,
-`global_collision_model = "enhanced"`, `global_obstacle_source = "static"`.
-This option works independently of mapping. The stock model remains available;
-the enhanced YAML/JSON resources are under `config/motion/` and retain their
-validated Franka geometry/finger contract.
+The direct controller sets a Cartesian goal and computes arm commands on successive simulator
+updates. It derives velocity feedback from measured joint displacements and simulation time, checks
+the tool pose against the requested tolerances, and holds the last arm position targets with zero
+desired velocity on exit. Direct motion can carry a grasped object. Grasp and placement planners
+check endpoints and local clearances, but RMPflow does not register scene occupancy. An accepted
+endpoint gives no guarantee that the approach is unobstructed.
+[Direct controller](../robot_skill_stack/integrations/isaac/manipulation/motion/direct.py) ·
+[Grasp and release](manipulation.md)
 
-For RGB-D:
+## Global Lula RRT
 
-```toml
-[motion]
-strategy = "global"
-global_collision_model = "enhanced"
-global_obstacle_source = "frozen_rgbd"
-global_rgbd_representation = "reconstructed"
-max_obstacles = 64
+1. **Admit the request.** Require a finite full world-frame pose, a free gripper and no intended
+   contact. Each measured finger position and each available native finger target must stay within
+   **1–5 mm per finger**. Verify the project-owned Franka descriptor and its certificate. IK, RRT,
+   collision inspection and trajectory generation use the same robot description.
+   [Collision model](../robot_skill_stack/integrations/isaac/manipulation/motion/collision_model.py)
+   · [Descriptor](../config/motion/franka_enhanced_v4_2.yaml) ·
+   [Certificate](../config/motion/franka_enhanced_v4_2.json)
+2. **Freeze one mapping publication.** Check service health, generation, original observation age,
+   box expiry and budget. Occupied mode selects the current publication. GT can wait up to five
+   seconds for its first map and may admit an observed empty workspace. Reconstructed RGB-D waits up
+   to five seconds for the first new accepted publication and requires robot-filtered occupancy. A
+   source refusal ends the request. The selected world stays fixed for the motion.
+   [Selection](../robot_skill_stack/world/spatial_mapping/frozen.py) ·
+   [Obstacle sources](spatial_mapping.md)
+3. **Construct and check the route.** Register the selected boxes and a finite 50 m floor cube whose
+   top is at world Z = 0. Check mapped boxes against the conservative fixed-base enclosure. Solve IK
+   for the requested tool pose, validate the measured start and joint goal, then run seven-joint
+   Lula RRT. Check route endpoints and joint limits, sample each segment for obstacle and
+   self-collision, and check floor coverage. Smoothing changes the path, so the generated trajectory
+   gets its own collision and motion-limit checks.
+   [Lula planner](../robot_skill_stack/integrations/isaac/manipulation/motion/lula_global.py)
+4. **Execute and settle.** Apply trajectory targets to the named arm joints in simulation time.
+   Monitor measured tracking error, gripper limits, cancellation and ownership. After a moving trajectory, completion requires
+   the target pose and terminal joint speeds at or below 0.01 rad/s for 0.25 continuous simulation
+   seconds within the three-second settling budget. The strategy closes planner resources and
+   applies the final hold when it still owns the arm.
+   [Global executor](../robot_skill_stack/integrations/isaac/manipulation/motion/global_rrt.py)
 
-[spatial_mapping]
-enabled = true
-source = "rgbd"
-automatic_robot_filter = true
-update_hz = 2.0
-stale_after = 1.0
-max_frame_age = 1.0
-evidence_ttl = 5.0
-```
+On the supported TGS scene, Franka initialization requests at least 255 position iterations in the
+USD session layer before physics reset and Home capture. PGS uses the authored setting. The measured
+effect on drift and contact manipulation is recorded in [research history](history.md).
 
-Use the existing two-camera configuration and mapping bounds; the nominal
-acceptance fixture retains 640×480, 1,024 shared rays, 10 mm voxels, semantic 5 Hz,
-mapping 2 Hz, seed 123456 and 10,000 iterations. Camera paths may be inherited
-from the selected semantic RGB-D source. GT semantics require explicit mapping
-camera paths. See [configuration](configuration.md).
-
-`occupied` remains the default RGB-D representation and uses the original
-selected occupied cuboids. It does not complete hidden obstacle volume.
-`reconstructed` requires global frozen RGB-D, the enhanced model and exactly the
-64-proxy budget. It uses measured static yaw boxes only when all six face bounds,
-calibrated visibility/edge witnesses, robot exclusion and FREE contradictions
-pass the existing qualification rules. Unsupported hidden bounds are refused.
-
-Every original selected cuboid must be retained or proven contained by all eight
-corners in a qualified box. Floor cuboids are protected. The combined camera
-world must remain within 64 proxies, plus separately allowlisted known support.
-This preserves the selected occupied union; bounded extraction may still omit
-other observed occupied detail and reports that limitation.
-
-## Execution and limitations
-
-The selected planner obtains its own ordinary IK. Joint limits, self-collision,
-fixed-base guard, route/spline checks, trajectory limits, tracking bounds,
-settling, cancellation and solver restoration remain active. Planning uses one
-fixed-time snapshot, with zero active-world refreshes. It is not dynamic obstacle
-avoidance. Intended-contact and carrying restrictions remain; direct is the
-ordinary Pick/Place baseline. Home is not intrinsically a collision-safe target.
-
-Reconstructed RGB-D uses bounded cooperative admission and the original strict
-<1 s source freshness. Original acquisition timestamps are never refreshed to
-make an archived or stale world eligible. Failure does not select GT, direct or
-another exposure silently. The retired reactive obstacle strategy is rejected
-by MotionConfig.
-
-The original nominal partial scene has demonstrated genuine RGB-D obstacle-induced
-RRT detours and actual motion. This is not general scene reliability:
-
-- Floor observations may conservatively reject the fixed robot base.
-- Incomplete/contradictory surfaces or unsupported hidden bounds reject geometry.
-- Sparse evidence can require 65 proxies and exceed the unchanged 64 limit.
-- Mapping throughput and freshness headroom remain limited.
-- Later observations in a persistent session may refuse a return movement.
-
-Use GT as the primary demonstration. RGB-D remains a secondary experimental
-candidate. Native acceptance retains an independent sampled cooked-geometry veto
-before execution; GT reference geometry is confined to that test evaluator.
-No sampled result certifies continuous swept safety, arbitrary obstacles or payloads.
-
-Run the sequential native checks with
-`./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global`.
-The source branch preserves the full historical research record; it is not a
-runtime dependency. See [validation](validation.md) and [integration](integration-rgbd-global-rrt.md).
+The mounted base may touch the physical floor. Observed floor voxels can still trigger a base
+refusal. Missing geometry, a stale publication or too many boxes can prevent a plan. The environment
+is bounded, collision geometry is approximate, and path checks are sampled. Moving obstacles,
+carried payloads and intended-contact maneuvers fall outside global planning. The independent
+physical veto and contact measurements belong to the [native acceptance scenarios](validation.md).

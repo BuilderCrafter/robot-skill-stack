@@ -1,96 +1,67 @@
 # Robot Skill Stack
 
-A modular Isaac Sim stack for the Franka Panda: asynchronous manipulation skills,
-Behavior Trees, RGB-D perception, cached semantic observations, spatial occupancy
-mapping and optional Lula RRT global planning.
+Robot Skill Stack is a master's thesis robotics research prototype for the Franka Panda in Isaac
+Sim. It studies how a simulated arm can identify tabletop objects, track them through a grasp and
+place, and use measured obstacles to plan free-space motion.
 
-MoveToPose, Home, Pick and Place retain the direct RMPflow manipulation baseline.
-Static ground-truth global RRT is independently selectable. Frozen RGB-D global
-RRT supports occupied-cell proxies and optional measured-box reconstruction; it
-is experimental, opt-in and can refuse incomplete or stale observations.
+## How the application works
 
-## Quick start
+| Subsystem | Role |
+|---|---|
+| Semantic perception | Ground truth, single-camera V1 RGB-D, or calibrated multiview perception publishes object observations. The persistent WorldModel tracks IDs, poses, geometry, visibility and held state for the skills and GUI. |
+| Spatial mapping | An independently selected ground-truth or RGB-D source builds an occupancy grid. RGB-D robot self-filtering removes returns from the arm using link poses matched to each exposure. Occupied cells yield obstacle boxes for global planning. Experimental RGB-D reconstruction can also infer boxes when the observed surfaces support their bounds. |
+| Manipulation | The GUI and behavior trees call the same asynchronous MoveToPose, Home, Pick and Place skills. The Franka backend uses direct RMPflow by default, including for Pick and Place. Optional global Lula RRT uses a frozen set of mapped obstacles for empty-gripper, free-space moves in a static scene. |
 
-Use the existing university workstation installation: **Isaac Sim 5.1.0-rc.19,
-Python 3.11, NumPy 1.26.4 and py_trees 2.6.0**. From the repository root:
+## Run on the university workstation
+
+Use the existing Isaac Sim **5.1.0-rc.19** installation and its Python 3.11. Run commands from the
+repository root. The launchers default to `/home/etfrobotics/isaacsim`. For another installation,
+run `export ISAAC_SIM=/absolute/path/to/isaacsim` with its actual path. Install NumPy 1.26.4 and
+py_trees 2.6.0 in the repository-local `.deps` directory once, then launch the GUI. [Dependency pins](requirements.txt)
 
 ```bash
+./run_isaac_python.sh -m pip install --target .deps -r requirements.txt
 ./run_isaac_sim.sh
 ```
 
-Set `ISAAC_SIM` if the installation differs from `/home/etfrobotics/isaacsim`.
-Open `scenes/playground.usd`, select `config/scenes/playground.toml` in the
-**Robot Skill Stack** panel and press **Initialize Runtime**. Existing launchers,
-repo-local `.deps`, USD scenes and default direct configuration are preserved.
-Restart Isaac before switching setups. Do not introduce `--no-ros-env`.
+For later sessions, run `./run_isaac_sim.sh`. It puts `.deps` first on the Python path, imports
+NumPy before Kit starts, and enables the Robot Skill Stack extension. Open a stage, select its
+**Scene Profile** in the panel and press **Initialize Runtime**. Restart Isaac before switching a
+ready runtime to a different profile.
 
-The multi-view demonstration uses `scenes/multiview_perception_final.usda` and
-`config/scenes/multiview_perception_final.toml`, with the original two 640×480
-cameras. See [configuration](docs/configuration.md) for explicit source selection.
-
-## Motion options
-
-Direct RMPflow remains the default and the complete Pick/Place baseline.
-For independently selectable static GT global planning:
-
-```toml
-[motion]
-strategy = "global"
-global_collision_model = "enhanced"
-global_obstacle_source = "static"
-```
-
-The nominal reconstructed RGB-D option uses:
-
-```toml
-[motion]
-strategy = "global"
-global_collision_model = "enhanced"
-global_obstacle_source = "frozen_rgbd"
-global_rgbd_representation = "reconstructed"
-max_obstacles = 64
-```
-
-It additionally requires enabled `rgbd` Spatial Mapping with automatic robot
-self-filtering. `occupied` remains available. Reconstruction preserves the entire
-original selected occupied union, protected floor evidence and the 64-proxy bound.
-It never imports GT obstacle geometry. Refusals have no automatic GT/direct fallback.
-Global motion retains intended-contact/carrying restrictions; use direct for
-ordinary manipulation. See [global planning](docs/motion_planning.md) for limits.
+| Demonstration | Stage and **Scene Profile** | What to try |
+|---|---|---|
+| Playground | [Stage](scenes/playground.usd) · [Profile](config/scenes/playground.toml) | Select the visible cube, press **Pick**, then **Home**. Enter a free **Target XYZ** for the cube's center in world meters, press **Place**, then **Home**. |
+| Multiview perception | [Stage](scenes/multiview_perception_final.usda) · [Profile](config/scenes/multiview_perception_final.toml) | Inspect the tracked IDs and measured shapes of two boxes and two spheres seen by the two cameras. |
 
 ## Validation
 
+Architecture and syntax checks passed, all **316 SDK-free tests passed**, and **six of seven native
+acceptance scenarios passed**. Live multiview perception failed continuous visibility on the
+validation VM. Processing throughput allowed observations to go stale between publications. Final
+university workstation validation and GUI polish remain outstanding. [Measured results and limitations](docs/validation.md)
+
+Run the SDK-free checks with host Python 3.11 or 3.12 and the pinned dependencies. Include SciPy for
+the independent physical-reference tests. On the workstation, the same `--unit-only` command works
+with `./run_isaac_python.sh` in place of `python3`.
+
 ```bash
-./run_isaac_python.sh scripts/run_all_regressions.py --unit-only
-./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
+python3 scripts/run_all_regressions.py --unit-only
+```
+
+Choose one native group, or use the last command to run the complete suite. Native cases run one
+Isaac process at a time. Each command retains logs and results in a fresh output directory.
+
+```bash
+./run_isaac_python.sh scripts/run_all_regressions.py --group perception --artifacts-dir outputs/perception
+./run_isaac_python.sh scripts/run_all_regressions.py --group manipulation --artifacts-dir outputs/manipulation
 ./run_isaac_python.sh scripts/run_all_regressions.py --group spatial_mapping --artifacts-dir outputs/mapping
+./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
+./run_isaac_python.sh scripts/run_all_regressions.py --group all --artifacts-dir outputs/validation
 ```
 
-Native cases run sequentially and write fresh results. The global group covers
-GT and nominal reconstructed RGB-D, with an independent cooked-geometry veto
-before selected execution. Inspect actual motion, endpoint errors, contacts,
-source identity and cleanup; process startup alone is not a passing scenario.
-See [validation](docs/validation.md) and the [integration report](docs/integration-rgbd-global-rrt.md).
+## Technical guides
 
-## Architecture and documentation
-
-```text
-GUI / Behavior Trees → RobotRuntime → skills → ManipulationBackend → MotionStrategy
-RGB-D / GT → bounded observations → WorldModel → skills / GUI
-RGB-D / GT → independent Spatial Mapping → immutable frozen planning source
-```
-
-Generic modules contain no Isaac imports. Bootstrap owns SDK construction,
-cameras, workers and lifecycle; motion strategies own planner/controller cleanup.
-The optional reactive obstacle-avoidance strategy is retired and rejected by
-configuration. Ordinary direct RMPflow and manipulation recovery remain available.
-
-- [Architecture](docs/architecture.md), [configuration](docs/configuration.md), [GUI](docs/gui.md).
-- [Manipulation](docs/manipulation.md), [perception](docs/perception.md), [spatial mapping](docs/spatial_mapping.md).
-- [Motion planning](docs/motion_planning.md), [validation](docs/validation.md), [control diagnostics](docs/control_diagnostic.md).
-
-Home is a captured startup TCP reference, not a certified safe configuration.
-Finger positions do not prove object identity or prevent slipping. Sampled
-clearance/contact evidence does not certify continuous swept collision safety.
-Historical experiment tooling and reports remain on the preserved
-[`feature/rgbd-rrt-autonomous`](https://github.com/BuilderCrafter/robot-skill-stack/tree/feature/rgbd-rrt-autonomous) branch.
+- [Architecture and runtime ownership](docs/architecture.md) · [Scene configuration](docs/configuration.md) · [GUI controls](docs/gui.md)
+- [Semantic perception](docs/perception.md) · [Spatial mapping](docs/spatial_mapping.md) · [Manipulation skills](docs/manipulation.md) · [Motion planning](docs/motion_planning.md)
+- [Historical research reports and evidence](docs/history.md)

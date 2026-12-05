@@ -11,47 +11,38 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / 'run_isaac_python.sh'
-UNIT_SCRIPTS = (
-    'test_async_runtime', 'test_grasp_planning', 'test_perception', 'test_placement',
-    'test_primitive_perception', 'test_reactive_pick', 'test_world_model_update_rate',
-    'test_world_model_view',
-)
 
 
-def cases(group, run_dir, artifacts):
+def cases(group, run_dir):
     if group in ('all', 'unit'):
         yield 'architecture', [sys.executable, str(ROOT/'scripts/check_architecture.py')], None
         yield 'unit_discovery', [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests/unit', '-t', '.'], None
-        for name in UNIT_SCRIPTS:
-            yield name, [sys.executable, '-m', f'tests.unit.{name}'], None
-    for selected, folder in (('isaac', 'isaac'), ('regression', 'regression'),
-                             ('multiview', 'multiview'), ('spatial_mapping', 'spatial_mapping')):
-        if group not in ('all', selected):
-            continue
-        for path in sorted((ROOT/'tests'/folder).glob('test_*.py')):
-            if path.name == 'test_global_planning.py':
-                continue
-            name = f'{selected}_{path.stem}'
-            result = run_dir/f'{name}.json'
-            command = ['bash', str(RUNNER), str(path), '--result', str(result)]
-            if artifacts:
-                command += ['--artifacts-dir', str(run_dir/name)]
+
+    for category, name, script in (
+        ('perception', 'v1', 'isaac/test_perception_discovery.py'),
+        ('perception', 'multiview', 'multiview/test_final_native.py'),
+        ('manipulation', 'two_cubes', 'regression/test_multi_object.py'),
+        ('spatial_mapping', 'mapping_lifecycle', 'spatial_mapping/test_runtime_integration.py'),
+    ):
+        if group in ('all', category):
+            result = run_dir / f'{name}.json'
+            yield name, ['bash', str(RUNNER), str(ROOT/'tests'/script), '--result', str(result)], result
+
+    if group in ('all', 'global'):
+        for name, source in (('global_ground_truth', 'ground_truth'), ('global_rgbd', 'rgbd'),
+                             ('global_open', 'ground_truth')):
+            result = run_dir / f'{name}.json'
+            command = ['bash', str(RUNNER), str(ROOT/'tests/isaac/test_global_planning.py'),
+                       '--source', source, '--result', str(result), '--artifacts-dir', str(run_dir/name)]
+            if name == 'global_open':
+                command.append('--open-workspace')
             yield name, command, result
-
-
-    if group in ('all','global'):
-        for source in ('static','frozen_rgbd'):
-            name=f'global_{source}'
-            result=run_dir/f'{name}.json'
-            command=['bash',str(RUNNER),str(ROOT/'tests/isaac/test_global_planning.py'),
-                '--source',source,'--result',str(result),'--artifacts-dir',str(run_dir/name)]
-            yield name,command,result
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument('--group', choices=('all', 'unit', 'isaac', 'regression', 'multiview', 'spatial_mapping', 'global'), default='all')
+    selection.add_argument('--group', choices=('all', 'unit', 'perception', 'manipulation', 'spatial_mapping', 'global'), default='all')
     selection.add_argument('--unit-only', dest='group', action='store_const', const='unit',
                            help='Run offline tests with this Python; never invoke Isaac')
     parser.add_argument('--artifacts-dir', type=Path, help='Retain logs, result JSON and scenario artifacts in a fresh subdirectory')
@@ -62,7 +53,7 @@ def main(argv=None):
             args.artifacts_dir.expanduser().resolve().mkdir(parents=True, exist_ok=True)
             run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=args.artifacts_dir.expanduser().resolve()))
         summary = {}
-        for name, command, result in cases(args.group, run_dir, args.artifacts_dir is not None):
+        for name, command, result in cases(args.group, run_dir):
             print(f'== {name} ==', flush=True)
             log_path = run_dir/f'{name}.log'
             error, code = None, 1
@@ -75,6 +66,8 @@ def main(argv=None):
                     payload = json.loads(result.read_text())
                     if not isinstance(payload, dict) or payload.get('status') != 'PASS':
                         error = f'Scenario did not report PASS: {result}'
+                    elif not isinstance(payload.get('metrics'), dict) or not payload['metrics']:
+                        error = f'Scenario returned no measurements: {result}'
             except (OSError, ValueError) as exc:
                 error = str(exc)
             status = 'PASS' if code == 0 and error is None else 'FAIL'

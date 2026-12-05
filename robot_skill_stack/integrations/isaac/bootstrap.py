@@ -8,55 +8,59 @@ import omni.kit.app
 import omni.usd
 from isaacsim.core.api import World
 
-from robot_skill_stack.integrations.isaac.manipulation.factory import create_robot, create_backend
-from robot_skill_stack.manipulation.backend import ManipulationBackend
+from robot_skill_stack.integrations.isaac.config import SceneConfig, load_scene_config
+from robot_skill_stack.integrations.isaac.manipulation.factory import create_backend, create_robot
+from robot_skill_stack.integrations.isaac.manipulation.franka_backend import IsaacFrankaBackend
+from robot_skill_stack.integrations.isaac.observation_runtime import ObservationRuntime
+from robot_skill_stack.integrations.isaac.runtime_lifecycle import construct_world_deferred
+from robot_skill_stack.integrations.isaac.world.factory import create_source
 from robot_skill_stack.manipulation.grasping import SimplePrimitiveGraspPlanner
 from robot_skill_stack.manipulation.placement import SimplePlacementPlanner
-from robot_skill_stack.integrations.isaac.world.factory import create_source, required_source_prims
-from robot_skill_stack.runtime.runtime import RobotRuntime
-from robot_skill_stack.integrations.isaac.config import SceneConfig, load_scene_config
-from robot_skill_stack.runtime.registry import SkillRegistry
 from robot_skill_stack.manipulation.skills.home import HomeSkill
 from robot_skill_stack.manipulation.skills.move_to_pose import MoveToPoseSkill
 from robot_skill_stack.manipulation.skills.pick import PickSkill
 from robot_skill_stack.manipulation.skills.place import PlaceSkill
-from robot_skill_stack.world.model.updater import WorldModelUpdater
-from robot_skill_stack.world.model.world_model import WorldModel
-from robot_skill_stack.integrations.isaac.runtime_lifecycle import PhysicsCallbackScope, construct_world_deferred
+from robot_skill_stack.runtime.registry import SkillRegistry
+from robot_skill_stack.runtime.runtime import RobotRuntime
+from robot_skill_stack.world.model import WorldModel, WorldModelUpdater
+from robot_skill_stack.world.spatial_mapping import MappingService
 
 
-def _close_components(backend, observation_runtime, updater, world):
+def _close_components(backend: IsaacFrankaBackend | None, observations: ObservationRuntime):
     try:
-        close = getattr(backend, 'close', None)
-        if close is not None:
-            close()
+        if backend is not None:
+            backend.close()
     finally:
-        try:
-            if observation_runtime is not None:
-                observation_runtime.close()
-        finally:
-            updater.stop(world)
+        observations.close()
 
 
 @dataclass
 class IsaacRuntimeBundle:
     world: World
-    backend: ManipulationBackend
-    world_model: WorldModel
-    world_updater: WorldModelUpdater
+    backend: IsaacFrankaBackend
     runtime: RobotRuntime
     config: SceneConfig
-    spatial_mapping: object | None = None
-    observation_runtime: object | None = None
+    observation_runtime: ObservationRuntime
     _closed: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def spatial_mapping(self) -> MappingService | None:
+        return self.observation_runtime.spatial_mapping
+
+    @property
+    def world_updater(self) -> WorldModelUpdater:
+        return self.observation_runtime.updater
+
+    @property
+    def world_model(self) -> WorldModel:
+        return self.runtime.world_model
 
     def close(self):
         if self._closed:
             return
         self._closed = True
         try:
-            _close_components(self.backend, self.observation_runtime,
-                              self.world_updater, self.world)
+            _close_components(self.backend, self.observation_runtime)
         finally:
             if getattr(self.world, '_robot_skill_stack_bundle', None) is self:
                 self.world._robot_skill_stack_bundle = None
@@ -79,25 +83,9 @@ def _validate_environment(config: SceneConfig):
 
 def _validate_stage(config: SceneConfig):
     stage = omni.usd.get_context().get_stage()
-    paths = [config.robot.prim_path, *required_source_prims(config)]
-    if config.spatial_mapping.enabled and config.spatial_mapping.source == 'rgbd':
-        from robot_skill_stack.integrations.isaac.observation_runtime import mapping_settings
-        paths.extend(mapping_settings(config).camera_prim_paths)
-    paths = list(dict.fromkeys(paths))
-
-    missing = [
-        path
-        for path in paths
-        if not stage.GetPrimAtPath(path).IsValid()
-    ]
+    missing = [path for path in dict.fromkeys(config.required_prims) if not stage.GetPrimAtPath(path).IsValid()]
     if missing:
         raise RuntimeError(f"Missing prims in current stage: {missing}")
-
-
-def _update_hz(config: SceneConfig):
-    if config.world.update_hz is not None:
-        return config.world.update_hz
-    return 5.0 if config.world.provider in ("perception", "multi_view") else None
 
 
 async def _build_runtime(
@@ -116,10 +104,6 @@ async def _build_runtime(
     previous = getattr(world, '_robot_skill_stack_bundle', None)
     if previous is not None:
         previous.close()
-    mode = 'geometry_multiview' if config.world.provider == 'multi_view' else 'geometry_v1'
-    print(f'[robot_skill_stack.runtime] profile={Path(profile_path).resolve()} '
-          f'provider={config.world.provider} perception={mode} '
-          f'configured_objects={list(config.ground_truth.objects)}', flush=True)
     robot = create_robot(world, config.robot)
 
     await world.reset_async()
@@ -131,23 +115,20 @@ async def _build_runtime(
         await app.next_update_async()
 
     provider = await create_source(config)
-    model = WorldModel()
     try:
-        updater = WorldModelUpdater(
-            model,
-            provider,
-            update_hz=_update_hz(config),
-            stale_object_ttl=config.world.stale_object_ttl,
-        )
-    except BaseException:
-        provider.close()
+        model = WorldModel()
+        updater = WorldModelUpdater(model, provider, stale_object_ttl=config.world.stale_object_ttl)
+        observations = ObservationRuntime(world, config, updater)
+    except BaseException as exc:
+        try:
+            provider.close()
+        except Exception as cleanup:
+            exc.add_note(f'Semantic source cleanup also failed: {cleanup}')
         raise
-    observation_runtime = backend = None
+    backend = None
     try:
-        # Keep the V5 startup/Home reference order. Future strategies resolve the
-        # public mapping service only when needed, after its later construction.
-        mapping_source_provider = ((lambda: None if observation_runtime is None
-            else observation_runtime.spatial_mapping) if config.spatial_mapping.enabled else None)
+        # Capture Home before initializing mapping. Global motion resolves the service at request time.
+        mapping_source_provider = (lambda: observations.spatial_mapping) if config.spatial_mapping.enabled else None
         backend, gripper = create_backend(world, robot, config.robot,
             motion=config.motion, mapping_source_provider=mapping_source_provider)
         planner = SimplePrimitiveGraspPlanner(
@@ -166,31 +147,13 @@ async def _build_runtime(
         registry.register(PickSkill(backend, model, planner))
         registry.register(PlaceSkill(backend, model, placement_planner))
 
-        from robot_skill_stack.integrations.isaac.observation_runtime import create_observation_runtime
-        observation_runtime = await create_observation_runtime(world, config, updater, app)
-
-        bundle = IsaacRuntimeBundle(
-            world=world,
-            backend=backend,
-            world_model=model,
-            world_updater=updater,
-            runtime=RobotRuntime(registry, model),
-            config=config,
-            observation_runtime=observation_runtime,
-            spatial_mapping=None if observation_runtime is None else observation_runtime.spatial_mapping,
-        )
-        # Register only after every construction step succeeds.
-        if observation_runtime is None or observation_runtime._semantic_worker is None:
-            updater.update()
-            updater.start(PhysicsCallbackScope(world))
-        if observation_runtime is not None:
-            observation_runtime.start(app)
+        bundle = IsaacRuntimeBundle(world, backend, RobotRuntime(registry, model), config, observations)
+        await observations.start(app)
         world._robot_skill_stack_bundle = bundle
-        print(f'[robot_skill_stack.runtime] ready: objects={len(model.objects())}', flush=True)
         return bundle
     except BaseException as exc:
         try:
-            _close_components(backend, observation_runtime, updater, world)
+            _close_components(backend, observations)
         except Exception as cleanup:
             exc.add_note(f'Runtime cleanup also failed: {cleanup}')
         raise

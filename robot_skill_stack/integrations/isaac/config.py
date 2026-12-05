@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 import math
 import tomllib
 import numpy as np
 
-from robot_skill_stack.integrations.isaac.spatial_mapping.config import SpatialMappingConfig
+from robot_skill_stack.world.spatial_mapping import SpatialMappingConfig
+from robot_skill_stack.world.perception.config import PerceptionConfig, MultiViewConfig
 
 
 @dataclass(frozen=True)
@@ -45,42 +47,6 @@ class SceneGeometry:
 
 
 @dataclass(frozen=True)
-class PerceptionConfig:
-    camera_prim_path: str | None = None
-    resolution: tuple[int, int] = (640, 480)
-
-    def __post_init__(self):
-        if len(self.resolution) != 2 or any(type(v) is not int or v <= 0 for v in self.resolution):
-            raise ValueError('resolution must contain two positive integers')
-        object.__setattr__(self, 'resolution', tuple(self.resolution))
-
-
-@dataclass(frozen=True)
-class MultiViewConfig:
-    camera_prim_paths: tuple[str, ...] = ()
-    resolution: tuple[int, int] = (640, 480)
-    max_skew: float = .025
-    voxel_size: float = .002
-    stride: int = 2
-
-    def __post_init__(self):
-        object.__setattr__(self, 'camera_prim_paths', tuple(self.camera_prim_paths))
-        object.__setattr__(self, 'resolution', PerceptionConfig(resolution=self.resolution).resolution)
-        for key in ('max_skew', 'voxel_size'):
-            value = getattr(self, key)
-            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-                raise ValueError(f'{key} must be finite and positive')
-        if type(self.stride) is not int or not 1 <= self.stride <= 8:
-            raise ValueError('multi_view stride must be an integer between 1 and 8')
-        if self.camera_prim_paths and (len(self.camera_prim_paths) < 2 or
-                any(not isinstance(p, str) or not p.startswith('/') or
-                    any(not part.isidentifier() for part in p[1:].split('/'))
-                    for p in self.camera_prim_paths) or
-                len(set(self.camera_prim_paths)) != len(self.camera_prim_paths)):
-            raise ValueError('multi_view requires at least two distinct absolute camera prim paths')
-
-
-@dataclass(frozen=True)
 class ObjectConfig:
     prim_path: str
     size: np.ndarray | None = None
@@ -103,12 +69,8 @@ class GroundTruthConfig:
 @dataclass(frozen=True)
 class MotionConfig:
     strategy: str = 'direct'
-    max_obstacles: int = 64
     rrt_seed: int = 123456
     rrt_max_iterations: int = 10000
-    global_collision_model: str = 'stock'
-    global_obstacle_source: str = 'static'
-    global_rgbd_representation: str = 'occupied'
 
     def __post_init__(self):
         if not isinstance(self.strategy, str):
@@ -119,27 +81,10 @@ class MotionConfig:
         if self.strategy not in ('direct', 'global'):
             raise ValueError(f'Unknown motion strategy {self.strategy!r}; '
                              'supported strategies: direct, global')
-        if type(self.max_obstacles) is not int or not 1 <= self.max_obstacles <= 128:
-            raise ValueError('motion.max_obstacles must be an integer between 1 and 128')
         if type(self.rrt_seed) is not int or not 1 <= self.rrt_seed <= 2**31-1:
             raise ValueError('motion.rrt_seed must be an integer between 1 and 2147483647')
         if type(self.rrt_max_iterations) is not int or not 1 <= self.rrt_max_iterations <= 50000:
             raise ValueError('motion.rrt_max_iterations must be an integer between 1 and 50000')
-        if (not isinstance(self.global_collision_model, str)
-                or self.global_collision_model not in ('stock', 'enhanced')):
-            raise ValueError("motion.global_collision_model must be 'stock' or 'enhanced'")
-        if (not isinstance(self.global_obstacle_source, str)
-                or self.global_obstacle_source not in ('static', 'frozen_rgbd')):
-            raise ValueError("motion.global_obstacle_source must be 'static' or 'frozen_rgbd'")
-        if (self.strategy == 'global' and self.global_obstacle_source == 'frozen_rgbd'
-                and self.global_collision_model != 'enhanced'):
-            raise ValueError('Frozen RGB-D global motion requires the enhanced collision model')
-        if self.global_rgbd_representation not in ('occupied', 'reconstructed'):
-            raise ValueError("motion.global_rgbd_representation must be 'occupied' or 'reconstructed'")
-        if self.global_rgbd_representation == 'reconstructed' and (
-                self.strategy != 'global' or self.global_obstacle_source != 'frozen_rgbd'
-                or self.max_obstacles != 64):
-            raise ValueError('Reconstructed RGB-D requires global frozen_rgbd with the 64-proxy budget')
 
 
 @dataclass(frozen=True)
@@ -154,13 +99,43 @@ class SceneConfig:
     motion: MotionConfig = field(default_factory=MotionConfig)
 
     def __post_init__(self):
-        if self.motion.strategy == 'global' and self.motion.global_obstacle_source == 'frozen_rgbd':
+        if self.motion.strategy == 'global':
             if not self.spatial_mapping.enabled:
-                raise ValueError('Frozen RGB-D global motion requires enabled Spatial Mapping')
-            if self.spatial_mapping.source != 'rgbd':
-                raise ValueError('Frozen RGB-D global motion requires the rgbd mapping source')
-            if not self.spatial_mapping.automatic_robot_filter:
-                raise ValueError('Frozen RGB-D global motion requires automatic robot self-filtering')
+                raise ValueError('Global motion requires enabled Spatial Mapping')
+            if self.spatial_mapping.source == 'rgbd' and not self.spatial_mapping.automatic_robot_filter:
+                raise ValueError('RGB-D global motion requires automatic robot self-filtering')
+
+    @cached_property
+    def semantic_camera_paths(self) -> tuple[str, ...]:
+        if self.world.provider == 'perception':
+            return (self.perception.camera_prim_path,)
+        if self.world.provider == 'multi_view':
+            return self.multi_view.camera_prim_paths
+        return ()
+
+    @cached_property
+    def mapping_settings(self) -> SpatialMappingConfig:
+        """Resolve omitted RGB-D cameras and the configured robot exclusion once per scene."""
+        settings = self.spatial_mapping
+        if settings.enabled and settings.source == 'rgbd' and not settings.camera_prim_paths:
+            if not self.semantic_camera_paths:
+                raise ValueError('RGB-D mapping with ground-truth semantics requires camera_prim_paths')
+            return replace(settings, camera_prim_paths=self.semantic_camera_paths)
+        if (settings.enabled and settings.source == 'ground_truth'
+                and self.robot.prim_path not in settings.excluded_prim_paths):
+            return replace(settings, excluded_prim_paths=(*settings.excluded_prim_paths, self.robot.prim_path))
+        return settings
+
+    @property
+    def required_prims(self) -> tuple[str, ...]:
+        paths = [self.robot.prim_path, *self.semantic_camera_paths]
+        if self.world.provider == 'ground_truth':
+            paths.append(self.ground_truth.objects_root)
+            paths.extend(obj.prim_path for obj in self.ground_truth.objects.values())
+        settings = self.mapping_settings
+        if settings.enabled and settings.source == 'rgbd':
+            paths.extend(settings.camera_prim_paths)
+        return tuple(paths)
 
 
 def load_scene_config(path: str | Path) -> SceneConfig:
@@ -187,15 +162,8 @@ def load_scene_config(path: str | Path) -> SceneConfig:
         raise ValueError(f'Unsupported robot backend: {config.robot.backend}')
     if config.world.provider not in ('perception', 'ground_truth', 'multi_view'):
         raise ValueError(f'Unsupported observation source: {config.world.provider}')
-    required = [config.robot.prim_path]
-    if config.world.provider == 'perception':
-        required.append(config.perception.camera_prim_path)
-    elif config.world.provider == 'multi_view':
-        if not config.multi_view.camera_prim_paths:
-            raise ValueError('multi_view requires at least two camera prim paths')
-        required.extend(config.multi_view.camera_prim_paths)
-    else:
-        required += [config.ground_truth.objects_root, *(o.prim_path for o in objects.values())]
-    if any(not isinstance(p, str) or not p.startswith('/') for p in required):
+    if config.world.provider == 'multi_view' and not config.semantic_camera_paths:
+        raise ValueError('multi_view requires at least one camera prim path')
+    if any(not isinstance(p, str) or not p.startswith('/') for p in config.required_prims):
         raise ValueError('Selected robot/source requires absolute simulator prim paths')
     return config

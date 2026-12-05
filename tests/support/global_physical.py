@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import hashlib,itertools,time
 from pathlib import Path
 import numpy as np
-from robot_skill_stack.common.rotations import quat_matrix
 from tests.support.physical_fk import IndependentUrdfFK,candidate_world_poses,intersection_ball,body_mesh_vertices
 from tests.support.convex_distance import convex_distance_details
 ARM_NAMES=tuple(f'panda_joint{i}' for i in range(1,8))
@@ -110,27 +109,6 @@ def robot_parts_from_capture(meshes):
             part.mesh.triangles, part_id=f'{getattr(part, "path", part.body_path)}:{index}'))
     if {part.body for part in result} != BODY_NAMES:
         raise ValueError('Physical reference must include all eleven Franka bodies')
-    return tuple(result)
-
-
-def physical_obstacles_from_static(snapshot):
-    """Evaluation convenience for exact boxes/planes only; never a source adapter.
-
-    Native cylinders and meshes must use copied cooked hulls through
-    PhysicalObstacle.convex rather than an enclosing primitive approximation.
-    """
-    result = []
-    for item in snapshot.obstacles:
-        rotation = quat_matrix(item.orientation)
-        if item.source_kind == 'Plane':
-            point = np.asarray(item.position)+rotation[:, 2]*item.dimensions[2]/2
-            result.append(PhysicalObstacle.plane(item.path, point, rotation[:, 2]))
-        elif item.kind == 'cuboid' and item.approximation == 'exact':
-            half = np.asarray(item.dimensions)/2
-            vertices = np.array(list(itertools.product(*[(-x, x) for x in half])))
-            result.append(PhysicalObstacle.convex(item.path, vertices@rotation.T+item.position))
-        else:
-            raise ValueError('Non-box fixture evaluation requires its actual copied cooked convex hulls')
     return tuple(result)
 
 

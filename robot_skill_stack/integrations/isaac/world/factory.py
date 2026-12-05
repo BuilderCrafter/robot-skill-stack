@@ -1,54 +1,38 @@
-"""Source-specific construction and prim requirements; no tracking/lifetime policy."""
+"""Initialize the configured semantic source and its camera resources."""
+from __future__ import annotations
+
 import omni.kit.app
 
+from robot_skill_stack.integrations.isaac.config import SceneConfig
+from robot_skill_stack.integrations.isaac.runtime_lifecycle import warm_cameras
 from robot_skill_stack.integrations.isaac.sensors.rgbd_camera import IsaacRgbdCamera
 from robot_skill_stack.integrations.isaac.world.ground_truth_provider import IsaacGroundTruthProvider
-from robot_skill_stack.world.perception.factory import build_perception_provider
 from robot_skill_stack.world.model.provider import WorldObservationProvider
+from robot_skill_stack.world.perception import build_perception_provider
 
 
-def required_source_prims(config):
-    if config.world.provider == 'perception':
-        if not config.perception.camera_prim_path:
-            raise ValueError('Perception source requires camera_prim_path')
-        return [config.perception.camera_prim_path]
-    if config.world.provider == 'ground_truth':
-        if not config.ground_truth.objects_root:
-            raise ValueError('Ground truth source requires objects_root')
-        return [config.ground_truth.objects_root,
-                *(obj.prim_path for obj in config.ground_truth.objects.values())]
-    if config.world.provider == 'multi_view':
-        if not config.multi_view.camera_prim_paths:
-            raise ValueError('Multi-view requires camera_prim_paths')
-        return list(config.multi_view.camera_prim_paths)
-    raise ValueError(f'Unsupported observation source: {config.world.provider}')
-
-
-async def create_source(config) -> WorldObservationProvider:
-    required_source_prims(config)
-    if config.world.provider == 'ground_truth':
+async def create_source(config: SceneConfig) -> WorldObservationProvider:
+    """Initialize the selected source; transfer camera ownership after warm-up succeeds."""
+    kind = config.world.provider
+    if kind == 'ground_truth':
         return IsaacGroundTruthProvider(config.ground_truth.objects_root, config.ground_truth.objects)
-    if config.world.provider == 'multi_view':
+    if kind == 'multi_view':
         from robot_skill_stack.integrations.isaac.world.multiview import create_cameras
-        from robot_skill_stack.world.perception_multiview.provider import MultiViewProvider
         settings = config.multi_view
-        rig = create_cameras(settings.camera_prim_paths, settings.resolution, max_skew=settings.max_skew)
-        try:
-            app = omni.kit.app.get_app()
-            for _ in range(60):
-                await app.next_update_async()
-            return MultiViewProvider(rig, config.scene, voxel_size=settings.voxel_size, stride=settings.stride)
-        except BaseException:
-            rig.close()
-            raise
-    camera = IsaacRgbdCamera(config.perception.camera_prim_path,
-                             resolution=config.perception.resolution)
+        source = create_cameras(settings.camera_prim_paths, settings.resolution, max_skew=settings.max_skew)
+    elif kind == 'perception':
+        settings = None
+        source = IsaacRgbdCamera(config.perception.camera_prim_path, resolution=config.perception.resolution)
+    else:
+        raise ValueError(f'Unsupported observation source: {kind}')
     try:
-        camera.initialize(semantic_segmentation=False)
-        app = omni.kit.app.get_app()
-        for _ in range(60):
-            await app.next_update_async()
-        return build_perception_provider(camera, config)
-    except BaseException:
-        camera.close()
+        if kind == 'perception':
+            source.initialize(semantic_segmentation=False)
+        await warm_cameras(omni.kit.app.get_app())
+        return build_perception_provider(kind, source, scene=config.scene, settings=settings)
+    except BaseException as exc:
+        try:
+            source.close()
+        except Exception as cleanup:
+            exc.add_note(f'Camera cleanup also failed: {cleanup}')
         raise

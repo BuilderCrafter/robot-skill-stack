@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 from tests.support.global_physical import (ARM_NAMES,BODY_NAMES,FINGER_NAMES,CookedRobotPart,
-    PhysicalMotionEvaluator,PhysicalObstacle,densify_joint_route,physical_obstacles_from_static,robot_parts_from_capture)
+    PhysicalMotionEvaluator,PhysicalObstacle,densify_joint_route,robot_parts_from_capture)
 
 def box(center=(0.,0.,.024), half=.004):
     return np.array(list(itertools.product(*[(-half, half)]*3)))+center

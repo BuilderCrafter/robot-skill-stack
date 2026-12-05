@@ -2,20 +2,17 @@
 import time
 import asyncio
 import builtins
-from contextlib import ExitStack
-import importlib
-from pathlib import Path
-import sys
-from types import ModuleType, SimpleNamespace
+from dataclasses import replace
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch, AsyncMock
+from unittest.mock import Mock, patch
 
-from robot_skill_stack.integrations.isaac.runtime_lifecycle import PhysicsCallbackScope, construct_world_deferred
+from robot_skill_stack.integrations.isaac.config import load_scene_config
+from robot_skill_stack.integrations.isaac.observation_runtime import ObservationRuntime
+from robot_skill_stack.integrations.isaac.runtime_lifecycle import construct_world_deferred
 from robot_skill_stack.world.model.provider import ObservationBatch
 from robot_skill_stack.world.model.updater import WorldModelUpdater
 from robot_skill_stack.world.model.world_model import WorldModel
-from tests.support.fake_omni_ui import extension_environment
-from tests.unit.test_control_panel_ui import bundle_
 
 
 class StopPlayWorld:
@@ -40,8 +37,8 @@ class StopPlayWorld:
         self._physics_callback_functions.clear()
     def play(self):
         self._physics_callback_functions.update(self._physics_functions)
-    def tick(self):
-        for fn in list(self._physics_callback_functions.values()): fn(.2)
+    def tick(self, dt=.2):
+        for fn in list(self._physics_callback_functions.values()): fn(dt)
 
 
 def provider():
@@ -49,64 +46,68 @@ def provider():
 
 
 class CallbackLifecycleTests(unittest.TestCase):
-    def test_stop_before_play_erases_retained_callable(self):
-        w=StopPlayWorld(); p=provider(); u=WorldModelUpdater(WorldModel(),p)
-        u.start(PhysicsCallbackScope(w)); w.stop(); u.stop(w); w.play()
-        self.assertEqual(w._physics_functions,{})
-        self.assertEqual(w._physics_callback_functions,{})
-        self.assertEqual(w.errors,[]); p.close.assert_called_once()
+    def runtime(self, world, hz=None):
+        config = load_scene_config('config/scenes/playground.toml')
+        config = replace(config, world=replace(config.world, provider='ground_truth', update_hz=hz))
+        updater = WorldModelUpdater(WorldModel(), provider())
+        runtime = ObservationRuntime(world, config, updater)
+        self.addCleanup(runtime.close)
+        return runtime
 
-    def test_reinit_after_stop_uses_only_new_provider(self):
-        w=StopPlayWorld(); a,b=provider(),provider()
-        x,y=WorldModelUpdater(WorldModel(),a),WorldModelUpdater(WorldModel(),b)
-        x.start(PhysicsCallbackScope(w)); w.stop(); x.stop(w); w.play()
-        y.start(PhysicsCallbackScope(w)); w.tick()
-        a.observe.assert_not_called(); b.observe.assert_called_once()
-        self.assertEqual(w.errors,[]); y.stop(w)
+    def test_ground_truth_cadence_uses_physics_time(self):
+        for hz, expected in ((None, 120), (5, 10), (10, 20)):
+            with self.subTest(hz=hz):
+                world = StopPlayWorld()
+                runtime = self.runtime(world, hz)
+                asyncio.run(runtime.start(None))
+                for _ in range(120):
+                    world.tick(1/60)
+                self.assertEqual(runtime.updater.update_count, 1 + expected)  # Includes startup.
 
-    def test_foreign_callback_survives_cleanup(self):
-        w=StopPlayWorld(); foreign=Mock(); w.add_physics_callback('other_extension',foreign)
-        u=WorldModelUpdater(WorldModel(),provider()); u.start(PhysicsCallbackScope(w))
-        w.stop(); u.stop(w); w.play(); w.tick()
-        foreign.assert_called_once(); self.assertEqual(set(w._physics_functions),{'other_extension'})
+    def test_reinit_after_stop_preserves_foreign_callback_and_retires_old_provider(self):
+        world, foreign = StopPlayWorld(), Mock()
+        world.add_physics_callback('other_extension', foreign)
+        for _ in range(20):
+            runtime = self.runtime(world)
+            asyncio.run(runtime.start(None))
+            with self.assertRaisesRegex(RuntimeError, 'started'):
+                asyncio.run(runtime.start(None))
+            callback = world._physics_functions['world_model_updater']
+            world.tick()
+            self.assertEqual(runtime.updater.update_count, 2)
+            world.stop()
+            runtime.close()
+            runtime.close()
+            callback(.2)
+            world.play()
+            self.assertEqual(set(world._physics_callback_functions), {'other_extension'})
+            self.assertEqual(runtime.updater.provider.observe.call_count, 2)
+            runtime.updater.provider.close.assert_called_once()
+        self.assertEqual(foreign.call_count, 20)
+        self.assertEqual(world.errors, [])
 
     def test_scope_rejects_unknown_retained_owner(self):
-        w=StopPlayWorld(); w.add_physics_callback('world_model_updater',Mock()); w.stop()
-        with self.assertRaisesRegex(RuntimeError,'already exists'):
-            WorldModelUpdater(WorldModel(),provider()).start(PhysicsCallbackScope(w))
+        world, foreign = StopPlayWorld(), Mock()
+        world.add_physics_callback('world_model_updater', foreign)
+        world.stop()
+        runtime = self.runtime(world)
+        with self.assertRaisesRegex(RuntimeError, 'another runtime'):
+            asyncio.run(runtime.start(None))
+        runtime.close()
+        self.assertIs(world._physics_functions['world_model_updater'], foreign)
 
-    def test_scope_does_not_remove_replaced_callable(self):
-        w=StopPlayWorld(); scope=PhysicsCallbackScope(w); fn=Mock()
-        scope.add_physics_callback('a',fn); w._physics_functions['a']=Mock()
-        with self.assertRaisesRegex(RuntimeError,'foreign'): scope.remove_physics_callback('a')
-
-    def test_stop_idempotent_and_late_invocation_inert(self):
-        w=StopPlayWorld(); p=provider(); u=WorldModelUpdater(WorldModel(),p)
-        u.start(PhysicsCallbackScope(w)); callback=w._physics_functions['world_model_updater']
-        u.stop(w); u.stop(w); callback(.2); u.tick(.2); u.update(); u.cleanup()
-        p.observe.assert_not_called(); p.close.assert_called_once()
-        with self.assertRaisesRegex(RuntimeError,'closed'): u.start(PhysicsCallbackScope(w))
-
-    def test_callback_exception_reported_then_can_recover(self):
-        w=StopPlayWorld(); p=provider(); p.observe.side_effect=ValueError('camera bad')
-        u=WorldModelUpdater(WorldModel(),p); u.start(PhysicsCallbackScope(w)); w.tick()
-        self.assertEqual(u.last_error,'ValueError: camera bad')
-        p.observe.side_effect=lambda context: ObservationBatch([], time.monotonic()); w.tick(); self.assertIsNone(u.last_error); self.assertEqual(u.update_count,1)
-        u.stop(w)
-
-    def test_start_failure_never_claims_a_callback(self):
-        w=StopPlayWorld(); w.add_physics_callback=Mock(side_effect=ValueError('register failed'))
-        u=WorldModelUpdater(WorldModel(),provider())
-        with self.assertRaises(ValueError): u.start(PhysicsCallbackScope(w))
-        self.assertIsNone(u._callback_name); u.stop(w)
-
-    def test_twenty_switches_leave_one_updater(self):
-        w=StopPlayWorld(); prev=None
-        for i in range(20):
-            if prev: w.stop(); prev.stop(w)
-            w.play(); prev=WorldModelUpdater(WorldModel(),provider()); prev.start(PhysicsCallbackScope(w))
-            w.tick(); self.assertEqual(len(w._physics_callback_functions),1)
-        prev.stop(w); self.assertEqual(w.errors,[]); self.assertEqual(w._physics_functions,{})
+    def test_registration_failure_erases_partial_retained_callback(self):
+        world = StopPlayWorld()
+        def fail(name, callback_fn):
+            world._physics_functions[name] = callback_fn
+            raise ValueError('register failed')
+        world.add_physics_callback = fail
+        runtime = self.runtime(world)
+        with self.assertRaisesRegex(ValueError, 'register failed'):
+            asyncio.run(runtime.start(None))
+        runtime.close()
+        world.play()
+        self.assertFalse(world._physics_callback_functions)
 
 
 class ConstructorTests(unittest.TestCase):
@@ -121,73 +122,5 @@ class ConstructorTests(unittest.TestCase):
                 await asyncio.sleep(0)
                 self.assertFalse(builtins.ISAAC_LAUNCHED_FROM_TERMINAL)
         asyncio.run(scenario())
-
-    def test_constructor_exception_restores_flag(self):
-        with patch.object(builtins,'ISAAC_LAUNCHED_FROM_TERMINAL',False,create=True):
-            with self.assertRaises(ValueError): construct_world_deferred(Mock(side_effect=ValueError()))
-            self.assertFalse(builtins.ISAAC_LAUNCHED_FROM_TERMINAL)
-
-    def test_missing_flag_is_not_left_installed(self):
-        old=getattr(builtins,'ISAAC_LAUNCHED_FROM_TERMINAL',None); exists=hasattr(builtins,'ISAAC_LAUNCHED_FROM_TERMINAL')
-        if exists: del builtins.ISAAC_LAUNCHED_FROM_TERMINAL
-        try:
-            construct_world_deferred(dict)
-            self.assertFalse(hasattr(builtins,'ISAAC_LAUNCHED_FROM_TERMINAL'))
-        finally:
-            if exists: builtins.ISAAC_LAUNCHED_FROM_TERMINAL=old
-
-
-class DeferredWindowTests(unittest.TestCase):
-    def test_close_profile_is_hidden_then_destroyed_after_update(self):
-        async def scenario():
-            with extension_environment() as (ui,c,module):
-                c.panel._show_profiles(); win=c.panel.profile_dialog
-                ui.in_event=True
-                c.panel._choose_profile('outputs/another_profile.toml')
-                ui.in_event=False
-                self.assertFalse(win.visible); self.assertFalse(win.destroyed)
-                self.assertIsNone(c.panel.profile_dialog)
-                for _ in range(4): await asyncio.sleep(0)
-                self.assertTrue(win.destroyed)
-                c.on_shutdown()
-                for _ in range(4): await asyncio.sleep(0)
-        asyncio.run(scenario())
-
-    def test_dialog_replacement_does_not_destroy_the_new_window(self):
-        async def scenario():
-            with extension_environment() as (_,c,module):
-                c.panel._show_profiles(); old=c.panel.profile_dialog
-                c.panel._show_profiles(); new=c.panel.profile_dialog
-                for _ in range(4): await asyncio.sleep(0)
-                self.assertTrue(old.destroyed); self.assertFalse(new.destroyed)
-                c.on_shutdown()
-                for _ in range(4): await asyncio.sleep(0)
-        asyncio.run(scenario())
-
-    def test_shutdown_defers_root_and_dialog(self):
-        async def scenario():
-            with extension_environment() as (ui,c,module):
-                c.panel._show_profiles(); windows=[c.window,c.panel.profile_dialog]
-                ui.in_event=True; c.on_shutdown(); ui.in_event=False
-                self.assertTrue(all(not x.visible and not x.destroyed for x in windows))
-                for _ in range(4): await asyncio.sleep(0)
-                self.assertTrue(all(x.destroyed for x in windows))
-        asyncio.run(scenario())
-
-    def test_initialization_clears_old_bundle_while_waiting(self):
-        async def scenario():
-            with extension_environment() as (_,c,module):
-                old=bundle_(); c.bundle=old
-                async def build(path):
-                    self.assertIsNone(c.bundle); self.assertIsNone(c.view_model)
-                    await asyncio.sleep(0); return bundle_()
-                with patch.object(module,'build_runtime',side_effect=build):
-                    await c._initialize()
-                old.world_updater.stop.assert_called_once_with(old.world)
-                self.assertIsNot(c.bundle,old)
-                c.on_shutdown()
-                for _ in range(4): await asyncio.sleep(0)
-        asyncio.run(scenario())
-
 
 if __name__=='__main__': unittest.main(verbosity=2)

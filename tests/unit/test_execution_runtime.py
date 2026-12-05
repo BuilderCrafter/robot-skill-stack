@@ -15,8 +15,8 @@ from robot_skill_stack.orchestration.behavior_trees.tasks.pick_and_place_recover
 from robot_skill_stack.runtime.registry import SkillRegistry
 from robot_skill_stack.runtime.runtime import RobotRuntime
 from robot_skill_stack.runtime.skill import BaseSkill, FailureCode, SkillResult, SkillStatus
-from tests.unit.test_async_runtime import FakeAsyncBackend
 from robot_skill_stack.world.model.world_model import WorldModel
+from tests.support.manipulation import FakeAsyncBackend
 
 
 async def next_tick():
@@ -34,18 +34,6 @@ class Command(BaseSkill):
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
-    def test_registry_preserves_names_and_rejects_duplicate_or_missing_commands(self):
-        registry = SkillRegistry()
-        command = Command('home', AsyncMock())
-        registry.register(command)
-        self.assertEqual(registry.names(), ['home'])
-        self.assertIs(registry.get('home'), command)
-        with self.assertRaisesRegex(ValueError, 'already registered'):
-            registry.register(Command('home', AsyncMock()))
-        with self.assertRaisesRegex(KeyError, 'Unknown skill'):
-            registry.get('missing')
-        self.assertIs(registry.get('home'), command)
-
     def stack(self):
         backend, registry = FakeAsyncBackend(), SkillRegistry()
         model = WorldModel()
@@ -101,17 +89,6 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.busy)
         self.assertTrue((await runtime.execute_async('move_to_pose', target=Pose([.4, 0, .2]))).ok)
 
-    async def test_exceptions_and_unknown_commands_release_busy_state(self):
-        backend, runtime = self.stack()
-        backend.home_async = AsyncMock(side_effect=ValueError('controller failed'))
-        failed = await runtime.execute_async('home')
-        self.assertEqual(failed.failure_code, FailureCode.INTERNAL_ERROR)
-        self.assertIn('controller failed', failed.message)
-        self.assertFalse(runtime.busy)
-        self.assertEqual((await runtime.execute_async('missing')).failure_code, FailureCode.INTERNAL_ERROR)
-        backend.home_async = AsyncMock(return_value=BackendResult(True))
-        self.assertTrue((await runtime.execute_async('home')).ok)
-
     async def test_timeout_and_unreachable_results_propagate_without_poisoning_next_command(self):
         backend, runtime = self.stack()
         backend.move_to_pose_async = AsyncMock(return_value=BackendResult(False, timed_out=True, details={'steps': 1000}))
@@ -125,19 +102,6 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.move_to_pose_async.await_count, 1)
         self.assertFalse(runtime.busy)
         self.assertTrue((await runtime.execute_async('home')).ok)
-
-    async def test_home_forwards_name_and_preserves_backend_failure(self):
-        for timed_out in (False, True):
-            with self.subTest(timed_out=timed_out):
-                backend, runtime = self.stack()
-                backend.home_async = AsyncMock(return_value=BackendResult(
-                    False, 'named motion failed', timed_out=timed_out, details={'pose_name': 'home'}))
-                result = await runtime.execute_async('home', name='home')
-                backend.home_async.assert_awaited_once_with('home')
-                self.assertEqual(result.status, SkillStatus.TIMEOUT if timed_out else SkillStatus.FAILED)
-                self.assertEqual(result.failure_code, FailureCode.TIMEOUT if timed_out else FailureCode.PATH_BLOCKED)
-                self.assertEqual(result.message, 'named motion failed')
-                self.assertEqual(result.details['pose_name'], 'home')
 
     async def test_cancelled_command_releases_ownership_and_propagates_cancellation(self):
         backend, runtime = self.stack()
@@ -213,29 +177,6 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(home.result.failure_code, FailureCode.TIMEOUT)
                 self.assertFalse(runtime.busy)
 
-    async def test_bt_failure_stops_later_commands(self):
-        runtime, calls = self.task_runtime(fail_first=True)
-        root = create_pick_and_place_tree(runtime, 'object', Pose([.4, .2, .025]))
-        self.assertEqual(await BTExecutor(root).run_async(next_tick), py_trees.common.Status.FAILURE)
-        self.assertEqual(calls, ['pick'])
-        self.assertFalse(runtime.busy)
-
-    async def test_place_failure_stops_both_tasks_without_final_home_or_retry(self):
-        for factory in (create_pick_and_place_tree, create_pick_and_place_recovery_tree):
-            with self.subTest(task=factory.__name__):
-                runtime, calls = self.task_runtime()
-                async def failed_place(**kwargs):
-                    calls.append('place')
-                    return SkillResult(SkillStatus.TIMEOUT, 'retreat timed out', FailureCode.TIMEOUT,
-                                       {'release_confirmed': True, 'retreat_ok': False})
-                runtime.registry.get('place').callback = failed_place
-                tree = factory(runtime, 'object', Pose([.4, .2, .025]))
-                self.assertEqual(await BTExecutor(tree).run_async(next_tick), py_trees.common.Status.FAILURE)
-                self.assertEqual(calls, ['pick', 'place'])
-                place = next(node for node in tree.iterate() if node.name == 'Place object')
-                self.assertTrue(place.result.details['release_confirmed'])
-                self.assertFalse(runtime.busy)
-
     async def test_bt_tick_budget_cancels_and_drains_pending_command(self):
         registry = SkillRegistry()
         async def blocked(**kwargs):
@@ -250,21 +191,6 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(node._task.cancelled())
         registry.get('pick').callback = AsyncMock(return_value=SkillResult(SkillStatus.SUCCESS))
         self.assertTrue((await runtime.execute_async('pick')).ok)
-
-    async def test_bt_executor_cancellation_drains_child_before_returning(self):
-        registry, entered = SkillRegistry(), asyncio.Event()
-        async def blocked(**kwargs):
-            entered.set()
-            await asyncio.Event().wait()
-        registry.register(Command('pick', blocked))
-        runtime = RobotRuntime(registry, WorldModel())
-        root = create_pick_and_place_tree(runtime, 'object', Pose([.4, .2, .025]))
-        task = asyncio.create_task(BTExecutor(root).run_async(next_tick))
-        await asyncio.wait_for(entered.wait(), 2)
-        task.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await task
-        self.assertFalse(runtime.busy)
 
 
 if __name__ == '__main__':

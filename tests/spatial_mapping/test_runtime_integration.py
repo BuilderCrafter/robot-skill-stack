@@ -1,277 +1,154 @@
-"""Automatic observation workers during ordinary Franka Pick/Place and recovery.
-
-The existing physical playground cube is enabled in the session layer. Oracle
-poses score the outcome only. No joint teleport, world.step loop, or occupancy
-driven trajectory is used. Run this standalone through run_isaac_python.sh.
-"""
-import sys
-import numpy as np
-if np.__version__ != '1.26.4':
-    raise RuntimeError(f'Expected NumPy1.26.4, got {np.__version__}')
-from isaacsim import SimulationApp
-simulation_app = SimulationApp({'headless': '--headless' in sys.argv})
-
-import argparse
-import json
+"""Fresh GT and camera occupancy, native self-filter inputs, and runtime lifecycle."""
+from collections import deque
 from pathlib import Path
-import threading
+from tempfile import TemporaryDirectory
 import time
-import traceback
 from unittest.mock import patch
 
-import omni.kit.app
-import omni.usd
-from isaacsim.core.utils.stage import open_stage, is_stage_loading
-from robot_skill_stack.common.types import Pose
-from robot_skill_stack.integrations.isaac.bootstrap import build_runtime
-from tests.support.spatial_mapping_runtime import SCENE, EYES, hashes, runtime_profile, serial
-from tests.support.isaac_async import run_kit_coroutine
-from tests.support.isaac_helpers import playground_cube
-from tests.support.multiview_native import set_viewpoint
+import numpy as np
+
+from tests.support.isaac_helpers import ROOT, run_scene, until
 
 
-async def until(predicate, timeout=12.):
-    started = time.monotonic()
-    while not predicate():
-        if time.monotonic()-started >= timeout:
-            raise AssertionError(f'Condition did not recover in {timeout}s')
+def verify_robot_returns(payload, view, settings):
+    """Compare the published map with the same packet replayed with and without its robot mask."""
+    from robot_skill_stack.world.spatial_mapping import OccupancyMap, OccupancyState
+    from robot_skill_stack.world.spatial_mapping.rgbd import RgbdMapper
+    from robot_skill_stack.world.spatial_mapping.robot_filter import RobotSelfFilter
+
+    robot = RobotSelfFilter(depth_tolerance=settings.robot_depth_tolerance,
+                            pose_tolerance=settings.robot_pose_tolerance)
+    counts = {}
+
+    def mask(frames, pixels):
+        masks = robot.masks(frames, payload.robot_snapshots, pixels_by_camera=pixels)
+        counts.update({key: int(np.count_nonzero(values)) for key, values in masks.items()})
+        return masks
+
+    def occupied(mask_provider=None):
+        grid = OccupancyMap(view.spec, evidence_ttl=settings.evidence_ttl)
+        mapper = RgbdMapper(grid, stride=settings.stride, max_rays=settings.max_rays,
+                            max_voxel_visits=settings.max_voxel_visits, max_depth=settings.max_depth,
+                            max_skew=settings.max_skew, max_frame_age=settings.max_frame_age)
+        assert mapper.update(payload.frames, now=view.evaluated_at, mask_provider=mask_provider)
+        return grid.snapshot(now=view.evaluated_at).states == OccupancyState.OCCUPIED
+
+    robot_hits = occupied() & ~occupied(mask)
+    assert robot_hits.any(), 'Masking produced no measurable change in occupied voxels'
+    absent = np.count_nonzero(robot_hits & (view._snapshot.states != OccupancyState.OCCUPIED))
+    assert absent > 0, 'Published map retained every robot-only hit'
+    return dict(masked_pixels=counts, robot_only_voxels=int(robot_hits.sum()),
+                robot_only_voxels_absent=int(absent))
+
+
+async def check_rgbd(bundle, metrics):
+    import omni.kit.app
+
+    runtime, service = bundle.observation_runtime, bundle.spatial_mapping
+    updater = bundle.world_updater
+    pool = runtime.pool
+    cameras = updater.provider.rig.cameras
+    assert len(cameras) == 2 and all(pool.cameras[k] is c for k, c in cameras.items())
+    packets = deque(maxlen=4)
+    submit = service.submit
+
+    def retain(payload):
+        accepted = submit(payload)
+        if accepted:
+            packets.append(payload)
+        return accepted
+
+    # Both consumers must receive the very same immutable exposures from the pool.
+    batch = pool.batch
+    semantic_frames = ()
+    shared = False
+
+    def acquire(consumer, *args, **kwargs):
+        nonlocal semantic_frames, shared
+        frames = batch(consumer, *args, **kwargs)
+        if frames and consumer == 'semantic':
+            semantic_frames = frames
+        if frames and consumer == 'mapping':
+            shared |= (len(frames) == len(semantic_frames) == 2 and
+                       all(a is b and not a.depth.flags.writeable for a, b in zip(frames, semantic_frames)))
+        return frames
+
+    def matching_packet(view):
+        exposures = [(r['camera_id'], r['token'], r['acquired_at']) for r in view.source_frames]
+        return next((p for p in packets if p.generation == view.generation and
+                     [(f.camera_id, f.token, f.acquired_at) for f in p.frames] == exposures), None)
+
+    with patch.object(pool, 'batch', side_effect=acquire), patch.object(service, 'submit', side_effect=retain):
+        await until(lambda: shared and updater.health.status == 'fresh' and service.health['fresh'] and
+                    matching_packet(service.snapshot()) is not None, 'No shared, fresh RGB-D publication')
+        view = service.snapshot()
+        payload = matching_packet(view)
+    assert set(r['camera_id'] for r in view.source_frames) == set(cameras)
+    assert view.timestamp == min(r['acquired_at'] for r in view.source_frames)
+    metrics['rgbd'] = dict(age_s=view.evaluated_at-view.timestamp, shared_exposures=shared,
+                          **verify_robot_returns(payload, view, service.settings))
+
+    with patch.object(runtime.robot_filter, 'prepare', side_effect=RuntimeError('test pose unavailable')):
+        previous = updater.update_count
+        await until(lambda: service.health['status'] == 'error' and 'test pose unavailable' in
+                    str(service.health['reason']) and updater.health.status == 'fresh' and
+                    updater.update_count > previous, 'Filter failure did not isolate the mapping source')
+        assert not service.health['fresh']
+    await until(lambda: service.health['fresh'] and service.snapshot().timestamp > view.timestamp,
+                'No fresh map after robot pose recovery')
+
+    generation = service.generation
+    await bundle.world.stop_async()
+    await omni.kit.app.get_app().next_update_async()
+    assert not service.health['fresh'] and updater.health.status != 'fresh'
+    published = service.health['published']
+    for _ in range(3):
         await omni.kit.app.get_app().next_update_async()
+    assert service.health['published'] == published
+    restarted = time.monotonic()
+    await bundle.world.play_async()
+    await until(lambda: service.health['fresh'] and updater.health.status == 'fresh' and
+                service.snapshot().timestamp >= restarted and updater.health.last_frame_at >= restarted,
+                'Play did not produce new camera exposures')
+    assert service.generation > generation
+    metrics['play_generation'] = service.generation
 
 
-async def elapsed(seconds):
-    started = time.monotonic()
-    await until(lambda: time.monotonic()-started >= seconds, timeout=seconds+2.)
+async def evaluate(stage, metrics):
+    from robot_skill_stack.integrations.isaac.bootstrap import build_runtime
+    from robot_skill_stack.world.spatial_mapping import OccupancyState
 
-
-def state(bundle):
-    return dict(runtime=serial(bundle.observation_runtime.diagnostics),
-        mapping=serial(bundle.spatial_mapping.health),
-        semantic_status=bundle.world_updater.health.status,
-        semantic_timestamp=bundle.world_updater.health.last_frame_at,
-        held=bundle.world_model.held_object_id,
-        held_uncertain=bundle.world_model.held_object_uncertain,
-        objects=[dict(id=obj.object_id, class_name=obj.class_name, visible=obj.visible,
-            last_seen=obj.last_seen, graspable=obj.graspable,
-            position=None if obj.pose is None else obj.pose.position.tolist())
-            for obj in bundle.world_model.objects()])
-
-
-def recovery_diagnostics(bundle):
-    coordinator = bundle.observation_runtime
-    robot_filter = coordinator.robot_filter
-    details = dict(state=state(bundle), world_playing=bundle.world.is_playing(),
-                   world_simulation_time=float(bundle.world.current_time),
-                   pool_status={} if coordinator.pool is None else serial(coordinator.pool.status))
-    if robot_filter is not None:
-        history = tuple(robot_filter._history)
-        details['robot_filter'] = dict(diagnostics=serial(robot_filter.diagnostics),
-            history_count=len(history), history_generation=robot_filter._generation,
-            capture_error=robot_filter._capture_error,
-            history_range=[] if not history else [history[0][0], history[-1][0]],
-            callback_id=robot_filter._callback_id,
-            callback_retained=robot_filter._callback_id in robot_filter._manager._callbacks,
-            manager_simulation_time=float(robot_filter._manager.get_simulation_time()))
-    return details
-
-
-async def fresh(bundle):
-    await until(lambda: bundle.world_updater.health.status == 'fresh'
-        and bundle.spatial_mapping.health['fresh'])
-
-
-async def evaluate(args, metrics, checks):
-    bundle = None
-    profile = runtime_profile(args.artifacts_dir)
-    try:
-        bundle = await build_runtime(profile)
-        assert bundle.observation_runtime is not None and bundle.spatial_mapping is not None
-        for camera, eye in zip(bundle.world_updater.provider.rig.cameras.values(), EYES):
-            set_viewpoint(camera, eye, target=(.15, 0., .45))
-        await fresh(bundle)
-        metrics['initial'] = state(bundle)
-        cube = playground_cube()
-
-        if not args.lifecycle_only:
-            def candidate():
-                objects = [obj for obj in bundle.world_model.visible_objects()
-                           if obj.class_name == 'cube' and obj.graspable is True]
-                return objects[0] if len(objects) == 1 else None
-            await until(lambda: candidate() is not None, timeout=20.)
-            obj = candidate()
-            object_id = obj.object_id
-            initial_position = np.asarray(cube.get_world_pose()[0]).copy()
-            metrics['target'] = dict(id=object_id, source_position=obj.pose.position.tolist(),
-                actual_position=initial_position.tolist(),
-                initial_center_error_mm=float(np.linalg.norm(obj.pose.position-initial_position)*1000))
-            started = time.monotonic()
-            pick = await bundle.runtime.execute_async('pick', object_id=object_id)
-            metrics['pick'] = dict(result=serial(pick), seconds=time.monotonic()-started,
-                actual_position=serial(cube.get_world_pose()[0]), state=state(bundle))
-            checks['pick_succeeded'] = pick.ok
-            checks['actual_lift'] = float(cube.get_world_pose()[0][2]-initial_position[2]) > .06
-            checks['held_identity'] = (bundle.world_model.held_object_id == object_id
-                                      and not bundle.world_model.held_object_uncertain)
-            assert pick.ok, pick.message
-            home = await bundle.runtime.execute_async('home')
-            metrics['held_home'] = serial(home)
-            checks['ordinary_held_home_succeeded'] = home.ok
-            assert home.ok, home.message
-            target = Pose([.4465, .25, initial_position[2]])
-            started = time.monotonic()
-            place = await bundle.runtime.execute_async('place', target=target, mode='stable')
-            metrics['place'] = dict(result=serial(place), seconds=time.monotonic()-started,
-                actual_position=serial(cube.get_world_pose()[0]), state=state(bundle))
-            checks['place_succeeded'] = place.ok
-            checks['release_cleared_held'] = bundle.world_model.held_object_id is None
-            assert place.ok, place.message
-            await until(lambda: bundle.world_model.get(object_id) is not None
-                and bundle.world_model.get(object_id).visible)
-            checks['placed_identity_reacquired'] = True
-            metrics['place']['actual_target_error_mm'] = float(np.linalg.norm(
-                np.asarray(cube.get_world_pose()[0])-target.position)*1000)
-            home = await bundle.runtime.execute_async('home')
-            metrics['released_home'] = serial(home)
-            checks['ordinary_released_home_succeeded'] = home.ok
-            assert home.ok, home.message
-
-        if not args.skip_lifecycle:
-            coordinator, service = bundle.observation_runtime, bundle.spatial_mapping
-            pool = coordinator.pool
-            frames = pool.batch('native_freeze_control', tuple(pool.cameras), max_skew=.025)
-            assert frames is not None
-            with patch.object(pool, 'batch', return_value=frames):
-                # Drain any pre-freeze job past the normal one-second freshness
-                # limit; an old completion can never become a fresh publication.
-                await elapsed(1.1)
-                before = (service.snapshot().timestamp, bundle.world_updater.health.last_frame_at)
-                await elapsed(.4)
-                after = (service.snapshot().timestamp, bundle.world_updater.health.last_frame_at)
-                metrics['frozen'] = state(bundle)
-                checks['frozen_no_timestamp_advance'] = before == after
-                checks['frozen_not_fresh'] = (not service.health['fresh']
-                    and bundle.world_updater.health.status != 'fresh')
-            await fresh(bundle)
-            metrics['frozen_recovery'] = state(bundle)
-            checks['frozen_recovered'] = True
-
-            with patch.object(pool, 'batch', side_effect=RuntimeError('native injected camera failure')):
-                await until(lambda: bundle.world_updater.last_error is not None
-                    and service.health['last_error'] is not None)
-                metrics['camera_failure'] = state(bundle)
-                checks['source_failure_not_fresh'] = not service.health['fresh']
-            await fresh(bundle)
-            checks['source_failure_recovered'] = True
-
-            semantic_worker, mapping_worker = coordinator._semantic_worker, service._worker
-            with patch.object(semantic_worker, '_process', side_effect=RuntimeError('native semantic worker failure')), \
-                    patch.object(mapping_worker, '_process', side_effect=RuntimeError('native mapping worker failure')):
-                prior = coordinator.diagnostics['semantic']['worker_failures']
-                mapping_prior = service.health['worker_failures']
-                await until(lambda: coordinator.diagnostics['semantic']['worker_failures'] > prior
-                    and service.health['worker_failures'] > mapping_prior)
-                metrics['worker_failure'] = state(bundle)
-                checks['worker_failure_observed'] = not service.health['fresh']
-            await fresh(bundle)
-            checks['worker_failure_recovered'] = True
-
-            previous_generation = coordinator.diagnostics['generation']
-            await bundle.world.stop_async()
-            await elapsed(.1)
-            metrics['stopped'] = state(bundle)
-            checks['stop_not_fresh'] = (not service.health['fresh']
-                and bundle.world_updater.health.status != 'fresh')
-            await bundle.world.play_async()
-            metrics['after_play'] = recovery_diagnostics(bundle)
-            try:
-                await fresh(bundle)
-            except Exception:
-                metrics['stop_play_failure'] = recovery_diagnostics(bundle)
-                raise
-            metrics['restarted'] = state(bundle)
-            checks['play_new_generation'] = coordinator.diagnostics['generation'] > previous_generation
-
-            # A deliberately blocked SDK-free computation proves close does not
-            # join it or allow its eventual result to publish after shutdown.
-            entered, release, exited = threading.Event(), threading.Event(), threading.Event()
-            original = mapping_worker._process
-
-            def blocked(payload):
-                entered.set()
-                release.wait(timeout=10.)
-                try:
-                    return original(payload)
-                finally:
-                    exited.set()
-            with patch.object(mapping_worker, '_process', blocked):
-                await until(entered.is_set)
-                before = service.health['published']
-                started = time.monotonic()
-                bundle.close()
-                metrics['close_seconds'] = time.monotonic()-started
-                checks['close_did_not_wait_for_computation'] = not exited.is_set()
-                release.set()
-                await until(lambda: not mapping_worker.health['running'])
-                checks['closed_no_late_publication'] = service.health['published'] == before
-                checks['closed_workers'] = semantic_worker.health['closed'] and mapping_worker.health['closed']
-                checks['closed_service_not_fresh'] = not service.health['fresh']
-            old_bundle = bundle
+    base = (ROOT / 'config/scenes/multiview_perception_final.toml').read_text()
+    with TemporaryDirectory() as directory:
+        profile = Path(directory) / 'mapping.toml'
+        for source in ('ground_truth', 'rgbd'):
+            settings = (f'\n[spatial_mapping]\nenabled = true\nsource = "{source}"\nupdate_hz = 2.0\n'
+                        'bounds_min = [-0.3,-0.6,-0.02]\nbounds_max = [0.85,0.6,1.12]\n')
+            if source == 'rgbd':
+                settings += ('automatic_robot_filter = true\n'
+                             'camera_prim_paths = ["/World/PerceptionCamera", "/World/PerceptionCameraSide"]\n')
+            profile.write_text(base + settings)
             bundle = await build_runtime(profile)
-            await fresh(bundle)
-            metrics['reinitialized'] = state(bundle)
-            checks['reinitialized_distinct_owners'] = (bundle is not old_bundle
-                and bundle.observation_runtime is not coordinator and bundle.spatial_mapping is not service)
-        checks['all_requested_steps_completed'] = True
-    except Exception:
-        if bundle is not None:
-            metrics['failure_state'] = recovery_diagnostics(bundle)
-        raise
-    finally:
-        if bundle is not None:
-            bundle.close()
-            checks['final_service_closed'] = bundle.spatial_mapping.health['closed']
-
-
-def main(args):
-    output = Path(args.artifacts_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    before = hashes()
-    metrics, checks, error = {}, {}, None
-    try:
-        if not open_stage(str(SCENE)):
-            raise RuntimeError('Could not open existing scene')
-        for _ in range(600):
-            if not is_stage_loading():
-                break
-            simulation_app.update()
-        else:
-            raise RuntimeError('Stage loading timed out')
-        stage = omni.usd.get_context().get_stage()
-        stage.SetEditTarget(stage.GetSessionLayer())
-        stage.GetPrimAtPath('/World/FinalPerceptionObjects').SetActive(False)
-        stage.GetPrimAtPath('/World/Objects/Cube').SetActive(True)
-        run_kit_coroutine(evaluate(args, metrics, checks), simulation_app)
-    except Exception:
-        error = traceback.format_exc()
-    checks['source_and_saved_scenes_unchanged'] = before == hashes()
-    result = dict(status='PASS' if error is None and checks and all(checks.values()) else 'FAIL',
-        checks=checks, metrics=metrics, error=error, hashes=before,
-        scope='Normal asynchronous backend/skills and automatic observation runtime; fixed session-only physical cube; all oracle poses are outcome scoring only.')
-    Path(args.result).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.result).write_text(json.dumps(serial(result), indent=2)+'\n')
-    print(json.dumps(dict(status=result['status'], checks=checks, error=error)), flush=True)
-    return result['status'] == 'PASS'
+            service = bundle.spatial_mapping
+            cameras = tuple(bundle.world_updater.provider.rig.cameras.values())
+            try:
+                assert service.settings.source == source and bundle.config.world.provider == 'multi_view'
+                await until(lambda: bundle.world_updater.health.status == 'fresh' and service.health['fresh'],
+                            f'Missing fresh {source} or semantic publication')
+                view = service.snapshot()
+                count = int(np.count_nonzero(view._snapshot.states == OccupancyState.OCCUPIED))
+                assert count > 0
+                metrics[source + '_occupied_voxels'] = count
+                if source == 'ground_truth':
+                    assert not view.source_frames
+                else:
+                    await check_rgbd(bundle, metrics)
+            finally:
+                bundle.close()
+            assert service.health['closed'] and not service.health['fresh']
+            assert all(camera._closed and camera.camera._render_product is None for camera in cameras)
+        metrics['reinitialized_and_closed'] = True
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--headless', action='store_true')
-    parser.add_argument('--result', required=True)
-    parser.add_argument('--artifacts-dir', required=True)
-    parser.add_argument('--lifecycle-only', action='store_true')
-    parser.add_argument('--skip-lifecycle', action='store_true')
-    args = parser.parse_args()
-    try:
-        passed = main(args)
-    finally:
-        simulation_app.close()
-    raise SystemExit(0 if passed else 1)
+    raise SystemExit(run_scene('multiview_perception_final.usda', evaluate))
