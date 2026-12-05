@@ -135,11 +135,10 @@ class ObservationTests(unittest.TestCase):
         self.updater.cleanup()
         self.assertFalse(self.model._association_hints)
 
-    def test_cleanup_between_scheduled_samples(self):
+    def test_cleanup_without_new_sample(self):
         obj = self.seen()
-        self.updater._period = 5.
         self.now.return_value += 1.1
-        self.updater.tick(.1)
+        self.updater.cleanup()
         self.assertFalse(obj.visible)
         self.assertEqual(self.updater.update_count, 1)
 
@@ -258,5 +257,5 @@ class GroundTruthContractTests(unittest.TestCase):
             self.assertEqual(updater.health.status, 'failed')
             self.assertIn('Objects root not found', updater.last_error)
             provider.forget('cube')
-            updater.stop()
-            updater.stop()
+            updater.close()
+            updater.close()

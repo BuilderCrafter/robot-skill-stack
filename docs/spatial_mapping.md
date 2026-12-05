@@ -102,8 +102,10 @@ volume inference. See [motion planning](motion_planning.md).
 
 ## Lifecycle and validation
 
-The coordinator owns update/timeline subscriptions and worker scheduling. It
-borrows semantic cameras and closes only additional mapping cameras. Stop/Play
+`ObservationRuntime` owns the mapping service, robot filter, frame pool and
+Kit/timeline subscriptions. The pool borrows cameras. On shutdown the runtime
+closes additional mapping cameras directly, then closes the semantic provider
+through `WorldModelUpdater.close()`. The provider releases its own cameras. Stop/Play
 resets camera admission, robot pose history and worker publication barriers;
 Play rebinds a replaced PhysX view and requires fresh observations. Source or
 worker failures invalidate pending results. Close releases owned resources and

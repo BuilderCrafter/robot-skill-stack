@@ -36,7 +36,7 @@ class VariableCameraProviderTests(unittest.TestCase):
         provider = MultiViewProvider(FrameSynchronizer(cameras), self.scene)
         model = WorldModel()
         updater = WorldModelUpdater(model, provider)
-        self.addCleanup(updater.stop)
+        self.addCleanup(updater.close)
         return cameras, provider, model, updater
 
     def step(self, source):

@@ -116,7 +116,7 @@ def main(args):
         assert np.linalg.norm(model.require(key).pose.position-target) < .010
         assert not model.association_hints()
 
-        updater.stop()
+        updater.close()
         source.close()
         check_closed(source)
         failed_cameras = []
@@ -147,7 +147,7 @@ def main(args):
             'placement_hint_reacquired': True, 'partial_initialization_cleanup': True,
             'reinitializations': 2, 'robot_commands': 0})
     finally:
-        updater.stop()
+        updater.close()
 
 
 if __name__ == '__main__':

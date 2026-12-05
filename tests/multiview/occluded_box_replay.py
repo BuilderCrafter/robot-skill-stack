@@ -80,7 +80,7 @@ def run(data):
                     input_manifest_sha256=digest(data),inputs_unchanged=unchanged,observations=rows,
                     ids=sorted(ids),final_objects=4)
     finally:
-        updater.stop()
+        updater.close()
 
 
 if __name__=='__main__':

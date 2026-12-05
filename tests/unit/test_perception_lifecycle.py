@@ -30,7 +30,7 @@ class LifecycleTests(unittest.TestCase):
         cfg = replace(cfg, world=replace(cfg.world, stale_object_ttl=2.))
         self.provider = build_perception_provider('perception', self.camera, scene=cfg.scene)
         self.model = WorldModel()
-        self.updater = WorldModelUpdater(self.model, self.provider, update_hz=5, stale_object_ttl=2.)
+        self.updater = WorldModelUpdater(self.model, self.provider, stale_object_ttl=2.)
 
     def advance(self, seconds):
         self.now.return_value += seconds
@@ -123,8 +123,8 @@ class LifecycleTests(unittest.TestCase):
 
     def test_source_close_owns_camera_and_is_idempotent(self):
         self.camera.close = Mock()
-        self.updater.stop()
-        self.updater.stop()
+        self.updater.close()
+        self.updater.close()
         self.provider.close()
         self.camera.close.assert_called_once_with()
 

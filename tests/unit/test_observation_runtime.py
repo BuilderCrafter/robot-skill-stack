@@ -1,7 +1,5 @@
 """Execute the production owner coordinator against recording SDK boundaries."""
 from dataclasses import replace
-import importlib.util
-from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace as NS
 import unittest
@@ -10,6 +8,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from robot_skill_stack.common.types import Pose
+from robot_skill_stack.integrations.isaac.observation_runtime import ObservationRuntime
+from robot_skill_stack.world.common.shared_frames import SharedFramePool
 from robot_skill_stack.integrations.isaac.config import load_scene_config
 from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.model.observations import ObjectObservation
@@ -55,12 +55,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         usd.get_context = lambda: NS(get_stage=lambda: self.stage)
         omni = ModuleType('omni')
         omni.usd = usd
-        name = 'robot_skill_stack.integrations.isaac.observation_runtime'
-        path = Path('robot_skill_stack/integrations/isaac/observation_runtime.py')
-        spec = importlib.util.spec_from_file_location(name, path)
-        self.module = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {'omni': omni, 'omni.usd': usd}):
-            spec.loader.exec_module(self.module)
+        patch.dict(sys.modules, {'omni': omni, 'omni.usd': usd}).start()
         self.config = load_scene_config('config/scenes/multiview_playground.toml')
         self.frames = tuple(DepthFrame(key, (1., .1), np.ones((2, 3)), np.eye(3),
             np.eye(4), 100.) for key in self.config.multi_view.camera_prim_paths)
@@ -78,10 +73,13 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.owned_camera = NS(close=Mock())
         self.runtime = self.make_runtime()
 
-    def make_runtime(self, **kwargs):
-        runtime = self.module.ObservationRuntime(self.world, self.config, self.updater,
-            pool=self.pool, stage=self.stage, clock=lambda: self.now.return_value,
-            worker_factory=ControlledWorker, owned_cameras=(self.owned_camera,), **kwargs)
+    def make_runtime(self, spatial_mapping=None, robot_filter=None):
+        runtime = ObservationRuntime(self.world, self.config, self.updater)
+        runtime.pool, runtime.stage = self.pool, self.stage
+        runtime.spatial_mapping, runtime.robot_filter = spatial_mapping, robot_filter
+        runtime._owned_cameras.append(self.owned_camera)
+        runtime._semantic_worker = ControlledWorker(self.provider.processor.compute)
+        runtime._playing = True
         self.addCleanup(runtime.close)
         return runtime
 
@@ -152,7 +150,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.owned_camera.close.assert_called_once()
         self.pool.close.assert_called_once()
         self.pool.cameras['A'].close.assert_not_called()
-        self.provider.close.assert_not_called()
+        self.provider.close.assert_called_once()
         self.provider.associate.assert_not_called()
 
     def test_only_gt_planning_omits_the_two_authored_floor_prims(self):
@@ -186,7 +184,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.config = replace(self.config, spatial_mapping=replace(self.config.spatial_mapping,
             enabled=True, source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
         cameras = {path: camera() for path in self.config.multi_view.camera_prim_paths}
-        self.pool = self.module.SharedFramePool(cameras, clock=lambda: self.now.return_value)
+        self.pool = SharedFramePool(cameras, clock=lambda: self.now.return_value)
         service = Mock(generation=0)
         runtime = self.make_runtime(spatial_mapping=service)
         runtime.tick()
@@ -216,7 +214,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.config = replace(self.config, multi_view=replace(self.config.multi_view, camera_prim_paths=paths),
             spatial_mapping=replace(self.config.spatial_mapping, enabled=True, source='rgbd', camera_prim_paths=paths))
         source = camera()
-        self.pool = self.module.SharedFramePool({paths[0]: source}, clock=lambda: self.now.return_value)
+        self.pool = SharedFramePool({paths[0]: source}, clock=lambda: self.now.return_value)
         service = Mock(generation=0)
         runtime = self.make_runtime(spatial_mapping=service)
         runtime.tick()

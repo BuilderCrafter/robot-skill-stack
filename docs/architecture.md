@@ -50,8 +50,12 @@ continues to use its ordinary controller.
 
 ## Acquisition and workers
 
-`ObservationRuntime` owns Kit-thread camera acquisition and publication. A
-`SharedFramePool` shares original exposures between semantic perception and
+`ObservationRuntime` owns the observation callbacks for every source. Ground truth
+publishes once at startup and then on physics steps, using simulation time for
+a configured rate. Camera semantics and spatial mapping use Kit updates and
+monotonic deadlines. `WorldModelUpdater` applies observations and expires stale
+objects. Closing the runtime releases the callbacks and workers before closing
+the semantic provider and its cameras. A `SharedFramePool` shares original exposures between semantic perception and
 mapping. SDK-free processors run in bounded persistent child interpreters through
 `ProcessWorker`: one running job and one replaceable pending job. Immutable arrays
 and explicit generation/revision barriers prevent mutable aliasing or publication

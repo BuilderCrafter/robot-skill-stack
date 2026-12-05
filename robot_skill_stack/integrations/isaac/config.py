@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 import math
 import tomllib
@@ -104,6 +105,38 @@ class SceneConfig:
             if self.spatial_mapping.source == 'rgbd' and not self.spatial_mapping.automatic_robot_filter:
                 raise ValueError('RGB-D global motion requires automatic robot self-filtering')
 
+    @cached_property
+    def semantic_camera_paths(self) -> tuple[str, ...]:
+        if self.world.provider == 'perception':
+            return (self.perception.camera_prim_path,)
+        if self.world.provider == 'multi_view':
+            return self.multi_view.camera_prim_paths
+        return ()
+
+    @cached_property
+    def mapping_settings(self) -> SpatialMappingConfig:
+        """Resolve omitted RGB-D cameras and the configured robot exclusion once per scene."""
+        settings = self.spatial_mapping
+        if settings.enabled and settings.source == 'rgbd' and not settings.camera_prim_paths:
+            if not self.semantic_camera_paths:
+                raise ValueError('RGB-D mapping with ground-truth semantics requires camera_prim_paths')
+            return replace(settings, camera_prim_paths=self.semantic_camera_paths)
+        if (settings.enabled and settings.source == 'ground_truth'
+                and self.robot.prim_path not in settings.excluded_prim_paths):
+            return replace(settings, excluded_prim_paths=(*settings.excluded_prim_paths, self.robot.prim_path))
+        return settings
+
+    @property
+    def required_prims(self) -> tuple[str, ...]:
+        paths = [self.robot.prim_path, *self.semantic_camera_paths]
+        if self.world.provider == 'ground_truth':
+            paths.append(self.ground_truth.objects_root)
+            paths.extend(obj.prim_path for obj in self.ground_truth.objects.values())
+        settings = self.mapping_settings
+        if settings.enabled and settings.source == 'rgbd':
+            paths.extend(settings.camera_prim_paths)
+        return tuple(paths)
+
 
 def load_scene_config(path: str | Path) -> SceneConfig:
     with Path(path).open('rb') as stream:
@@ -129,15 +162,8 @@ def load_scene_config(path: str | Path) -> SceneConfig:
         raise ValueError(f'Unsupported robot backend: {config.robot.backend}')
     if config.world.provider not in ('perception', 'ground_truth', 'multi_view'):
         raise ValueError(f'Unsupported observation source: {config.world.provider}')
-    required = [config.robot.prim_path]
-    if config.world.provider == 'perception':
-        required.append(config.perception.camera_prim_path)
-    elif config.world.provider == 'multi_view':
-        if not config.multi_view.camera_prim_paths:
-            raise ValueError('multi_view requires at least one camera prim path')
-        required.extend(config.multi_view.camera_prim_paths)
-    else:
-        required += [config.ground_truth.objects_root, *(o.prim_path for o in objects.values())]
-    if any(not isinstance(p, str) or not p.startswith('/') for p in required):
+    if config.world.provider == 'multi_view' and not config.semantic_camera_paths:
+        raise ValueError('multi_view requires at least one camera prim path')
+    if any(not isinstance(p, str) or not p.startswith('/') for p in config.required_prims):
         raise ValueError('Selected robot/source requires absolute simulator prim paths')
     return config

@@ -158,8 +158,8 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(self.model.require(key).graspable)
 
     def test_updater_and_provider_own_cleanup_exactly_once(self):
-        self.updater.stop()
-        self.updater.stop()
+        self.updater.close()
+        self.updater.close()
         self.provider.close()
         self.assertEqual([c.closes for c in self.cameras], [1, 1])
         self.assertIsNone(self.provider.observe().timestamp)

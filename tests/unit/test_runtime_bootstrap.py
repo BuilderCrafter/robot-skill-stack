@@ -24,9 +24,10 @@ ISAAC=ROOT/'robot_skill_stack/integrations/isaac'
 def bootstrap_fixture():
     env=NS(world=None, providers=[], fail_backend=False, init_calls=0, backend_calls=[])
     async def next_update(): await asyncio.sleep(0)
-    app=ModuleType('omni.kit.app'); app.get_app=lambda: NS(next_update_async=next_update)
+    app=ModuleType('omni.kit.app'); app.get_app=lambda: Mock(next_update_async=next_update)
     kit,omni,usd=ModuleType('omni.kit'),ModuleType('omni'),ModuleType('omni.usd')
     kit.app,omni.kit,omni.usd=app,kit,usd
+    omni.timeline = Mock()
     env.stage, env.schema = Mock(), Mock()
     env.stage.GetPrimAtPath.return_value.IsValid.return_value = True
     env.usd = NS(EditContext=Mock(return_value=nullcontext()))
@@ -49,11 +50,12 @@ def bootstrap_fixture():
     def backend(**kw):
         env.backend_calls.append(kw)
         if env.fail_backend: raise ValueError('injected backend failure')
-        return NS(grasp_min_width=.005,grasp_max_width=.075,
+        env.backend = NS(grasp_min_width=.005,grasp_max_width=.075,close=Mock(),
                   get_end_effector_pose=lambda:Pose([0,0,.2],[0,0,1,0]),check_reachability=lambda p:True)
+        return env.backend
     def module(name, **kw):
         m=ModuleType(name); m.__dict__.update(kw); return m
-    modules={'omni':omni,'omni.kit':kit,'omni.kit.app':app,'omni.usd':usd,
+    modules={'omni':omni,'omni.kit':kit,'omni.kit.app':app,'omni.usd':usd,'omni.timeline':omni.timeline,
              'pxr':module('pxr', Usd=env.usd, PhysxSchema=env.schema),
              'isaacsim':module('isaacsim'),'isaacsim.core':module('isaacsim.core'),
              'isaacsim.core.api':module('isaacsim.core.api',World=World),
@@ -86,7 +88,7 @@ def bootstrap_fixture():
             camera=NS(close=Mock())
             p=NS(observe=Mock(side_effect=lambda context: ObservationBatch([ObjectObservation('cube',pose=Pose([.45,0,.025]),
                                   class_name='cube',size=[.05]*3,visible=True,source='ground_truth')], time.monotonic())),
-                 forget=Mock(), close=Mock(side_effect=camera.close), camera=camera)
+                 forget=Mock(), close=Mock(side_effect=camera.close), camera=camera, processor=Mock())
             env.providers.append(p); return p
         with patch.object(m,'load_scene_config',return_value=cfg), patch.object(m,'create_source',side_effect=make_provider):
             yield m,env
@@ -229,7 +231,7 @@ class BootstrapTests(unittest.TestCase):
             camera=factory.IsaacRgbdCamera.return_value
             factory.IsaacRgbdCamera.assert_called_once_with('/World/PerceptionCamera',resolution=(640,480))
             camera.initialize.assert_called_once_with(semantic_segmentation=False)
-            build.assert_called_once_with('perception',camera,scene=cfg.scene)
+            build.assert_called_once_with('perception',camera,scene=cfg.scene,settings=None)
             camera.close.assert_not_called()
             failure=ValueError('discovery init')
             camera.close.side_effect=RuntimeError('cleanup failed')
@@ -248,20 +250,17 @@ class BootstrapTests(unittest.TestCase):
                         ground_truth=replace(cfg.ground_truth,objects_root=None,objects={}))
             valid={'/Franka','/World/PerceptionCamera'}
             stage=NS(GetPrimAtPath=Mock(side_effect=lambda p:NS(IsValid=lambda:p in valid)))
-            # Keep this prim-selection test separate from coordinator SDK boundaries.
-            coordinator=NS(spatial_mapping=None,_semantic_worker=object(),start=Mock(),close=Mock())
-            create=AsyncMock(return_value=coordinator)
             with patch.object(m,'load_scene_config',return_value=cfg), \
                  patch.object(m.omni.usd,'get_context',return_value=NS(get_stage=lambda:stage)), \
-                 patch('robot_skill_stack.integrations.isaac.observation_runtime.create_observation_runtime',create):
+                 patch('robot_skill_stack.integrations.isaac.world.multiview.IsaacMultiViewCamera',
+                       NS(get_frame_token=lambda camera:None)):
                 b=await m.build_runtime('rgbd.toml')
             self.assertEqual({c.args[0] for c in stage.GetPrimAtPath.call_args_list},valid)
-            create.assert_awaited_once()
-            self.assertIs(create.await_args.args[1],cfg)
-            coordinator.start.assert_called_once()
-            self.assertFalse(hasattr(b,'objects'))
+            self.assertFalse(b.world._physics_functions)
+            self.assertIsNotNone(b.observation_runtime._subscription)
+            self.assertEqual(b.observation_runtime._semantic_period, .2)
             b.close()
-            coordinator.close.assert_called_once()
+            e.providers[0].close.assert_called_once()
         self.run_case(fn)
 
     def test_ground_truth_startup_does_not_require_camera_prim(self):
@@ -314,6 +313,30 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'injected'): await m.build_runtime('x.toml')
             self.assertEqual(e.world._physics_functions,{})
             e.providers[0].close.assert_called_once(); e.providers[0].camera.close.assert_called_once()
+        self.run_case(fn)
+
+    def test_cancelled_mapping_warmup_closes_owned_and_borrowed_cameras_once(self):
+        async def fn(m, e):
+            cfg = m.load_scene_config('x.toml')
+            cfg = replace(cfg, world=replace(cfg.world, provider='perception'),
+                          spatial_mapping=replace(cfg.spatial_mapping, enabled=True, source='rgbd',
+                              camera_prim_paths=(cfg.perception.camera_prim_path, '/Side')))
+            side = Mock()
+            side.close.side_effect = ValueError('detach failed')
+            with patch.object(m, 'load_scene_config', return_value=cfg), \
+                 patch('robot_skill_stack.integrations.isaac.world.multiview.IsaacMultiViewCamera',
+                       return_value=side) as construct, \
+                 patch('robot_skill_stack.integrations.isaac.observation_runtime.warm_cameras',
+                       side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError) as raised:
+                    await m.build_runtime('x.toml')
+            self.assertIn('detach failed', raised.exception.__notes__[0])
+            self.assertEqual(construct.call_args.args, ('/Side',))
+            side.close.assert_called_once()
+            e.providers[0].camera.close.assert_called_once()
+            e.backend.close.assert_called_once()
+            self.assertFalse(e.world._physics_functions)
+            self.assertIsNone(getattr(e.world, '_robot_skill_stack_bundle', None))
         self.run_case(fn)
 
     def test_invalid_updater_configuration_closes_selected_source(self):

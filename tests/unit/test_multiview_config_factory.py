@@ -103,7 +103,7 @@ class ConfigFactoryTests(unittest.TestCase):
                           max_skew=.01, voxel_size=.003, stride=3))
             with self.subTest(count=count), bootstrap_fixture():
                 factory = sys.modules['robot_skill_stack.integrations.isaac.world.factory']
-                self.assertEqual(factory.required_source_prims(cfg), paths)
+                self.assertEqual(cfg.semantic_camera_paths, tuple(paths))
                 rig = NS(close=Mock(), capture=Mock(), status={})
                 module = ModuleType('rig_double')
                 module.create_cameras = Mock(return_value=rig)
@@ -161,8 +161,6 @@ class ConfigFactoryTests(unittest.TestCase):
         cfg = load_scene_config(PROFILE)
         with bootstrap_fixture() as (bootstrap, env):
             factory = sys.modules['robot_skill_stack.integrations.isaac.world.factory']
-            self.assertEqual(factory.required_source_prims(cfg), list(cfg.multi_view.camera_prim_paths))
-            self.assertEqual(bootstrap._update_hz(cfg), 5.)
             rig = NS(close=Mock(), capture=Mock(), status={})
             module = ModuleType('rig_double')
             module.create_cameras = Mock(return_value=rig)

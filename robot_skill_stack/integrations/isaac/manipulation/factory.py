@@ -9,7 +9,6 @@ from pxr import PhysxSchema, Usd
 
 from robot_skill_stack.integrations.isaac.config import MotionConfig, RobotConfig
 from robot_skill_stack.integrations.isaac.manipulation.franka_backend import IsaacFrankaBackend
-from robot_skill_stack.manipulation.backend import ManipulationBackend
 from robot_skill_stack.manipulation.grasping.types import ParallelJawGripperSpec
 from robot_skill_stack.manipulation.motion import MappingSourceProvider, MotionStrategy
 
@@ -52,7 +51,7 @@ def create_robot(world: World, config: RobotConfig) -> Franka:
 
 def create_backend(world: World, robot: Franka, config: RobotConfig, *, motion: MotionConfig | None = None,
                    mapping_source_provider: MappingSourceProvider | None = None
-                   ) -> tuple[ManipulationBackend, ParallelJawGripperSpec]:
+                   ) -> tuple[IsaacFrankaBackend, ParallelJawGripperSpec]:
     """Validate strategy settings before SDK construction; resolve global maps later."""
     if config.backend != 'franka':
         raise ValueError(f'Unsupported robot backend: {config.backend}')
