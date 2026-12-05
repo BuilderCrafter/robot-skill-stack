@@ -8,9 +8,11 @@ planner and executor.
 
 For ground truth, enable `[spatial_mapping]` with `source = "ground_truth"`
 and set `[motion].strategy = "global"`. Both stock and enhanced Franka models
-are supported. The worker rasterizes the configured workspace, excludes the
-robot subtree and publishes selected occupied cuboids. Obstacles can be clipped
-at the bounds or omitted by occupancy filtering and the selection budget.
+are supported. GT acquisition skips the configured exclusions, the robot subtree
+and the two authored floor prims that Lula already represents at world Z = 0.
+The worker rasterizes the configured workspace and publishes selected occupied
+cuboids. Obstacles can be clipped at the bounds or omitted by occupancy filtering
+and the selection budget.
 An accepted empty packet leaves the physical floor as the only obstacle.
 Before the first GT publication, the request waits for up to five seconds.
 
@@ -86,12 +88,10 @@ RRT detours and actual motion. This is not general scene reliability:
 - Mapping throughput and freshness headroom remain limited.
 - Later observations in a persistent session may refuse a return movement.
 
-In the native GT detour and open-workspace runs, conservative voxelization of
-the Z = 0 support produced a selected cuboid spanning Z = −10 to +10 mm. The
-mounted base cleared the analytic floor, but the enclosing sphere overlapped
-this mapped cuboid. Both requests stopped before RRT or arm commands. The
-reconstructed RGB-D detour passed the independent sampled physical veto and
-reached the goal within 1.29 mm. See [native validation](validation.md).
+The native acceptance fixtures cover a GT obstacle detour, a GT open-workspace
+movement and a reconstructed RGB-D detour. The independent physical veto
+checks the actual USD floor and fixtures before execution. See
+[native validation](validation.md).
 
 Run the sequential native checks with
 `./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global`.

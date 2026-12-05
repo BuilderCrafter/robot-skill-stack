@@ -55,7 +55,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         usd.get_context = lambda: NS(get_stage=lambda: self.stage)
         omni = ModuleType('omni')
         omni.usd = usd
-        name = 'observation_runtime_under_test'
+        name = 'robot_skill_stack.integrations.isaac.observation_runtime'
         path = Path('robot_skill_stack/integrations/isaac/observation_runtime.py')
         spec = importlib.util.spec_from_file_location(name, path)
         self.module = importlib.util.module_from_spec(spec)
@@ -154,6 +154,32 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.pool.cameras['A'].close.assert_not_called()
         self.provider.close.assert_not_called()
         self.provider.associate.assert_not_called()
+
+    def test_only_gt_planning_omits_the_two_authored_floor_prims(self):
+        from tests.unit.test_spatial_mapping_ground_truth import Prim, transform, usd_fixture
+
+        floor = '/World/GroundPlane'
+        bounds = ((-.5, -.5, 0.), (.5, .5, 0.))
+        low, high = (.2, 0., .004), (.3, 0., .2)
+        self.stage, pxr = usd_fixture([
+            Prim(floor + '/CollisionMesh', 'mesh', bounds=bounds),
+            Prim(floor + '/CollisionPlane', 'plane', bounds=bounds),
+            Prim(floor + '/CollisionMesh/LowLip', matrix=transform(low), size=.008),
+            Prim('/World/Box', matrix=transform(high)), Prim('/Robot/Link'), Prim('/Ignored/Box'),
+        ])
+        mapping = replace(self.config.spatial_mapping, enabled=True, source='ground_truth',
+                          excluded_prim_paths=('/Ignored',))
+        for strategy in ('direct', 'global'):
+            with self.subTest(strategy=strategy), patch.dict(sys.modules, {'pxr': pxr}):
+                self.config = replace(self.config, motion=replace(self.config.motion, strategy=strategy),
+                                      spatial_mapping=mapping, robot=replace(self.config.robot, prim_path='/Robot'))
+                service = Mock(generation=0)
+                self.make_runtime(spatial_mapping=service).tick()
+                service.submit.assert_called_once()
+                items = service.submit.call_args.args[0].ground_truth.items
+                centers = [(item.lower + item.upper) / 2 for item in items]
+                expected = [low, high] if strategy == 'global' else [(0., 0., 0.)] * 2 + [low, high]
+                np.testing.assert_allclose(centers, expected)
 
     def test_shared_cameras_reuse_frames_when_mapping_is_due_between_semantic_updates(self):
         from tests.unit.test_shared_frames import camera

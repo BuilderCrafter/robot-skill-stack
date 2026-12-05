@@ -47,6 +47,7 @@ class ObservationRuntime:
         self._semantic_paths = semantic_camera_paths(config)
         self._semantic_skew = config.multi_view.max_skew if config.world.provider == 'multi_view' else .025
         self._mapping_settings = mapping_settings(config)
+        self._exclude_gt_floor = config.motion.strategy == 'global'
         self._shared_cameras = (self._mapping_settings.source == 'rgbd' and
             bool(set(self._semantic_paths) & set(self._mapping_settings.camera_prim_paths)))
         self._semantic_due = self._mapping_due = 0.
@@ -195,7 +196,8 @@ class ObservationRuntime:
             if self._mapping_settings.source == 'ground_truth':
                 from .spatial_mapping.ground_truth import prepare_ground_truth
                 prepared = prepare_ground_truth(self.stage,
-                    excluded_paths=self._mapping_settings.excluded_prim_paths, clock=self.clock)
+                    excluded_paths=self._mapping_settings.excluded_prim_paths,
+                    exclude_planner_floor=self._exclude_gt_floor, clock=self.clock)
                 payload = MappingInput(generation=service.generation, ground_truth=prepared)
             else:
                 frames = self.pool.batch('mapping', self._mapping_settings.camera_prim_paths,

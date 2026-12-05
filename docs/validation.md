@@ -114,15 +114,22 @@ physical veto admitted the route and rejected its straight control. The arm
 reached the goal within 1.29 mm with zero reported contacts over 137 observed
 physics steps. Source age at selection was 0.601 s.
 
-The GT detour and GT open-workspace control published three and one mapped boxes,
-respectively. Both failed fixed-base preflight before RRT or arm commands. The
-authored `/World/GroundPlane/CollisionMesh` and `CollisionPlane` both have
-zero-thickness GT bounds at Z = 0. Boundary-inclusive voxelization selected
-both adjacent layers. The resulting 1.15 × 1.20 × 0.02 m cuboid reached 10 mm
-above the floor, giving a conservative sphere clearance of −79.74 mm. The
-analytic floor passed in both cases. A targeted follow-up would exclude just
-these verified support-only inputs at GT acquisition, before they merge with
-other occupancy. Above-floor and mixed obstacle evidence must be preserved.
+The first GT runs rejected both movements because voxelization of the authored
+floor produced a duplicate cuboid reaching 10 mm above Z = 0. GT acquisition
+for global planning now skips the exact prims `/World/GroundPlane/CollisionMesh`
+and `/World/GroundPlane/CollisionPlane` before rasterization. Comparison with
+the original publications showed that only this cuboid disappeared. Both detour
+fixture boxes retained their centers, dimensions and orientations.
+
+| GT native repeat | Mapped boxes | Endpoint error | Observed physics steps | Reported contacts |
+|---|---:|---:|---:|---:|
+| Obstacle detour | 2 | 0.88 mm | 109 | 0 |
+| Open workspace | 0 | 1.01 mm | 87 | 0 |
+
+Both movements passed fixed-base preflight against the Lula floor, passed the
+independent physical veto and reached the goal. The evaluator identified the
+actual USD collision plane as the closest surface to the mounted base in both
+runs. For the detour it rejected the straight control at the fixture post.
 
 Sampled clearance and contact counts describe only the observed run. RGB-D
 freshness and reconstruction limits still apply. See [integration results](integration-rgbd-global-rrt.md).
