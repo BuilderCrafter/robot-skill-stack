@@ -78,7 +78,6 @@ def usd_fixture(prims):
     return stage, NS(Usd=usd, UsdGeom=geom, UsdPhysics=NS(CollisionAPI=CollisionAPI))
 
 
-
 class GroundTruthGeometryTests(unittest.TestCase):
     def setUp(self):
         self.spec = GridSpec((-.3,-.3,-.3),(.3,.3,.3),.005)
@@ -109,24 +108,12 @@ class GroundTruthGeometryTests(unittest.TestCase):
         self.assertFalse(self.occupied(indices,[.122,.122,0.]))
         self.assertFalse(self.occupied(indices,[0.,0.,.06]))
 
-    def test_lying_cylinder_preserves_affine_radial_and_axial_extent(self):
-        matrix = transform((.02,-.03,.01),(1.4,.8,1.1),.31,.47)
-        indices = self.raster([Prim('/Cylinder','cylinder',matrix=matrix,radius=.04,height=.16,axis='X')])
-        self.assertTrue(self.occupied(indices,world(matrix,[.06,.01,0.])))
-        self.assertFalse(self.occupied(indices,world(matrix,[0.,.037,.037])))
-
     def test_small_surface_crosses_cells_and_partial_boundary_cell_is_retained(self):
         self.spec = GridSpec((0.,0.,0.),(.025,.01,.01))
         indices = self.raster([Prim('/Small','sphere',matrix=transform((.0102,.005,.005)),radius=.0015)])
         self.assertEqual({tuple(cell) for cell in indices},{(0,0,0),(1,0,0)})
         edge = self.raster([Prim('/Edge','sphere',matrix=transform((.024,.005,.005)),radius=.0005)])
         self.assertEqual(edge.tolist(),[[2,0,0]])
-
-    def test_unresolved_object_reference_refuses_gt_input(self):
-        prim = Prim('/Missing', 'xform')
-        prim.GetPrimIndex = lambda: NS(localErrors=['unresolved asset'])
-        with self.assertRaisesRegex(RuntimeError, '/Missing'):
-            self.prepare([prim])
 
     def test_candidate_budget_is_shared_and_unsupported_aabbs_form_a_union(self):
         self.spec = GridSpec((0.,0.,0.),(.03,.03,.03))

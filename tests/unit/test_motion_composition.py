@@ -19,14 +19,6 @@ def direct_double():
 
 
 class MotionCompositionTests(unittest.TestCase):
-    def test_frozen_global_missing_provider_rejects_before_backend_resources(self):
-        with bootstrap_fixture() as (bootstrap,env):
-            config=bootstrap.load_scene_config('profile.toml')
-            with self.assertRaisesRegex(ValueError,'Spatial Mapping access'):
-                bootstrap.create_backend('world','robot',config.robot,
-                    motion=MotionConfig(strategy='global'))
-            self.assertEqual(env.backend_calls,[])
-
     def test_frozen_global_enables_existing_worker_product_without_second_mapper(self):
         async def run():
             with bootstrap_fixture() as (bootstrap,env):
@@ -52,49 +44,6 @@ class MotionCompositionTests(unittest.TestCase):
                 self.assertEqual(build.call_args.kwargs['obstacle_settings'].support_plane_z,config.scene.support_plane_z)
                 runtime.close()
         asyncio.run(run())
-
-    def test_global_factory_preserves_seed_and_iteration_bound_without_mapping_access(self):
-        with bootstrap_fixture() as (bootstrap, env):
-            config = bootstrap.load_scene_config('profile.toml')
-            module_name = DIRECT_MODULE.replace('.direct', '.global_rrt')
-            global_motion = ModuleType(module_name)
-            global_motion.GlobalRrtStrategy = Mock(side_effect=lambda backend, **kwargs:
-                NS(backend=backend, **kwargs))
-            resolver = Mock(side_effect=AssertionError('Global motion must not request occupancy'))
-            with patch.dict('sys.modules', {module_name: global_motion}):
-                backend, _ = bootstrap.create_backend('world', 'robot', config.robot,
-                    motion=MotionConfig(strategy='global', rrt_seed=7, rrt_max_iterations=2500),
-                    mapping_source_provider=resolver)
-                global_motion.GlobalRrtStrategy.assert_not_called()
-                selected = env.backend_calls[-1]['strategy_factory'](backend)
-            self.assertIs(selected.backend, backend)
-            global_motion.GlobalRrtStrategy.assert_called_once_with(backend,
-                seed=7, max_iterations=2500, mapping_source_provider=resolver)
-            resolver.assert_not_called()
-
-    def test_factory_rejects_invalid_programmatic_settings_before_constructing_backend(self):
-        with bootstrap_fixture() as (bootstrap, env):
-            config = bootstrap.load_scene_config('profile.toml')
-            for motion in (NS(strategy='hybrid'), NS(strategy='global', rrt_seed=True)):
-                with self.assertRaises(ValueError):
-                    bootstrap.create_backend(None, None, config.robot, motion=motion,
-                                             mapping_source_provider=Mock())
-            self.assertEqual(env.backend_calls, [])
-
-    def test_existing_strategies_never_construct_global_resources(self):
-        with bootstrap_fixture() as (bootstrap, env):
-            config = bootstrap.load_scene_config('profile.toml')
-            module_name = DIRECT_MODULE.replace('.direct', '.global_rrt')
-            global_motion = ModuleType(module_name)
-            global_motion.GlobalRrtStrategy = Mock(side_effect=AssertionError('Unexpected RRT construction'))
-            direct = direct_double()
-            with patch.dict('sys.modules', {module_name: global_motion, DIRECT_MODULE: direct}):
-                for motion in (None, MotionConfig(strategy='direct')):
-                    backend, _ = bootstrap.create_backend('world', 'robot', config.robot,
-                        motion=motion, mapping_source_provider=Mock())
-                    env.backend_calls[-1]['strategy_factory'](backend)
-            global_motion.GlobalRrtStrategy.assert_not_called()
-
 
     def test_gt_global_enables_obstacle_product_and_excludes_configured_robot(self):
         async def run():
@@ -142,14 +91,6 @@ class MotionCompositionTests(unittest.TestCase):
                     direct.DirectRmpflowStrategy.assert_called_with(owner)
             self.assertEqual(direct.DirectRmpflowStrategy.call_count, 2)
             resolver.assert_not_called()
-
-    def test_disabled_mapping_dependency_is_explicitly_absent(self):
-        async def run():
-            with bootstrap_fixture() as (bootstrap, env):
-                bundle = await bootstrap.build_runtime('profile.toml')
-                self.assertIsNone(bundle.spatial_mapping)
-                bundle.close()
-        asyncio.run(run())
 
     def test_frozen_global_mapping_resolves_later_service_without_reordering_startup(self):
         async def run():

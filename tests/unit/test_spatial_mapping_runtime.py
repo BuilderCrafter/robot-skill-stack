@@ -6,7 +6,7 @@ import numpy as np
 
 from robot_skill_stack.runtime.worker import WorkResult
 from robot_skill_stack.world.spatial_mapping import (
-    GridSpec, MappingInput, MappingReadView, MappingService, OccupancyMap, OccupancyState, SpatialMappingConfig,
+    GridSpec, MappingInput, MappingReadView, MappingService, ObstacleExtractionSettings, OccupancyMap, OccupancyState, SpatialMappingConfig,
 )
 from robot_skill_stack.world.spatial_mapping.geometry import GroundTruthInput, _primitive_item
 from robot_skill_stack.world.spatial_mapping.runtime import MappingProcessor
@@ -180,3 +180,17 @@ class MappingRuntimeTests(unittest.TestCase):
         self.assertFalse(service.health['fresh'])
         self.assertEqual(service.health['published'],2)
         self.assertEqual(service.health['failures'],1)
+
+    def test_optional_extraction_preserves_occupancy_and_publishes_the_worker_packet(self):
+        plain = MappingProcessor(settings(),clock=lambda:100.2).compute(MappingInput(ground_truth=gt()))
+        service = MappingService(settings(),worker_factory=ManualWorker,clock=lambda:100.2,
+            obstacle_settings=ObstacleExtractionSettings())
+        self.addCleanup(service.close)
+        service.submit(MappingInput(ground_truth=gt()))
+        service._worker.finish()
+        completed = service.poll()
+        self.assertIsNone(plain.obstacles)
+        for field in ('states','probabilities','observed','last_observed','expired'):
+            np.testing.assert_array_equal(getattr(plain.snapshot,field),getattr(completed.snapshot,field))
+        view = service.snapshot()
+        self.assertIs(view.obstacles,completed.obstacles)

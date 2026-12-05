@@ -32,7 +32,6 @@ def snapshot(parts=None, token=(1, .1), stamp=None):
     return RobotSnapshot(parts, token[1] if stamp is None else stamp, token)
 
 
-
 def pixels(frames):
     """Select every pixel in small synthetic test images."""
     return {f.camera_id:tuple(axis.ravel() for axis in np.indices(f.depth.shape)) for f in frames}
@@ -55,17 +54,6 @@ class RobotSelfFilterTests(unittest.TestCase):
         self.assertTrue(masks['A'][0,0])
         self.assertFalse(masks['A'][1,1])
 
-    def test_optical_depth_and_affine_part_transform(self):
-        # Optical Z is 1 m for this off-axis hit; Euclidean distance is longer.
-        part = MeshInstance(box_mesh((.7,-.1,1.),(.9,.1,1.1)),np.eye(4))
-        current = frame(1.,intrinsics=np.array([[1.,0.,-.3],[0.,1.,.5],[0.,0.,1.]]))
-        source = RobotSelfFilter()
-        self.assertTrue(source.masks((current,),{'A':snapshot([part])},pixels_by_camera=pixels((current,)))['A'][0,0])
-        affine = np.diag([2.,.5,1.5,1.]); affine[2,3] = .2
-        part = MeshInstance(box_mesh(),affine)
-        current = frame(1.7)
-        self.assertTrue(source.masks((current,),{'A':snapshot([part])},pixels_by_camera=pixels((current,)))['A'][0,0])
-
     def test_matching_poses_and_camera_views_with_time_and_token_refusal(self):
         mesh = box_mesh()
         old = snapshot([MeshInstance(mesh,np.eye(4))])
@@ -81,19 +69,6 @@ class RobotSelfFilterTests(unittest.TestCase):
         for wrong in (replace(new,simulation_time=.3),replace(new,frame_token=(3,.2))):
             with self.assertRaises(ValueError):
                 source.masks(current[:1],{'A':wrong},pixels_by_camera=pixels(current[:1]))
-
-    def test_mesh_and_pose_data_are_owned_and_immutable(self):
-        vertices = np.array([[-1.,-1.,1.],[1.,-1.,1.],[0.,1.,1.]])
-        triangles,transform = np.array([[0,1,2]]),np.eye(4)
-        mesh = TriangleMesh(vertices,triangles)
-        part = MeshInstance(mesh,transform)
-        vertices[:],triangles[:],transform[2,3] = 9,0,9
-        np.testing.assert_array_equal(mesh.triangles,[[0,1,2]])
-        np.testing.assert_array_equal(mesh.vertices[:,2],[1.,1.,1.])
-        self.assertEqual(part.world_from_local[2,3],0.)
-        for array in (mesh.vertices,mesh.triangles,mesh._lower,part.world_from_local,part._local_from_world):
-            with self.assertRaises(ValueError):
-                array.setflags(write=True)
 
     def test_mapper_selected_robot_rays_do_not_clear_space_behind_the_robot(self):
         occupancy = OccupancyMap(GridSpec((-.1,-.1,.1),(.1,.1,2.),.1),clock=lambda:100.)

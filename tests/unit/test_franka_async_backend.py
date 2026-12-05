@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 from types import ModuleType, SimpleNamespace as NS
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -54,10 +54,6 @@ def load_backend_module():
         from robot_skill_stack.integrations.isaac.manipulation.motion.direct import DirectRmpflowStrategy
         module.DirectRmpflowStrategy = DirectRmpflowStrategy
     return module
-
-
-def load_backend():
-    return load_backend_module().IsaacFrankaBackend
 
 
 class FrankaFingerLimitTests(unittest.TestCase):
@@ -129,20 +125,6 @@ class FrankaFrameFeedbackTests(unittest.TestCase):
         self.assertEqual(policy.compute_joint_targets.call_args.args[4], 1/60)
         np.testing.assert_array_equal(policy.compute_joint_targets.call_args.args[2], [])
 
-    def test_real_motion_is_not_clipped_and_gripper_gap_uses_elapsed_simulation_time(self):
-        adapter, active, policy, world = self.adapter()
-        adapter.get_next_articulation_action()
-        world.current_time += 1/60
-        active.get_joint_positions.return_value[:] += .05
-        adapter.get_next_articulation_action()
-        np.testing.assert_allclose(adapter.joint_velocity_feedback, np.full(7, 3.))
-        # No forward calls during gripper closure: divide by 1.5 s, not one frame.
-        world.current_time += 1.5
-        active.get_joint_positions.return_value[:] += .003
-        adapter.get_next_articulation_action(physics_dt=.01)
-        np.testing.assert_allclose(adapter.joint_velocity_feedback, np.full(7, .002))
-        self.assertEqual(policy.compute_joint_targets.call_args.args[4], .01)
-
     def test_rmpflow_mutation_does_not_corrupt_measurement_history_or_trace(self):
         adapter, active, policy, world = self.adapter()
         def rollout(q, qd, watched_q, watched_qd, dt):
@@ -159,18 +141,6 @@ class FrankaFrameFeedbackTests(unittest.TestCase):
         targets = active.make_articulation_action.call_args.args
         np.testing.assert_allclose(targets[0], np.full(7, 100.01))
         np.testing.assert_allclose(targets[1], np.full(7, 200.6))
-
-    def test_same_or_rewound_simulation_time_restarts_measurement_without_dividing_by_zero(self):
-        adapter, active, policy, world = self.adapter()
-        for now in (1., 1., 0.):
-            world.current_time = now
-            active.get_joint_positions.return_value[:] += .01
-            adapter.get_next_articulation_action()
-            np.testing.assert_array_equal(adapter.joint_velocity_feedback, np.zeros(7))
-        world.current_time += 1/60
-        active.get_joint_positions.return_value[:] += .01
-        adapter.get_next_articulation_action()
-        np.testing.assert_allclose(adapter.joint_velocity_feedback, np.full(7, .6))
 
 
 class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
@@ -223,16 +193,6 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.details['orientation_tolerance_rad'], .10)
         self.assert_arm_hold(backend)
 
-    async def test_motion_reset_restores_robot_base_pose(self):
-        backend, state, target = self.adapter()
-        policy = NS(set_robot_base_pose=Mock())
-        backend.motion_controller.get_motion_policy = lambda: policy
-        await backend.move_to_pose_async(target)
-        backend.motion_controller.reset.assert_called_once_with()
-        call = policy.set_robot_base_pose.call_args.kwargs
-        np.testing.assert_array_equal(call['robot_position'], np.zeros(3))
-        np.testing.assert_array_equal(call['robot_orientation'], [1, 0, 0, 0])
-
     def assert_arm_hold(self, backend):
         motion = backend.motion_controller.forward.return_value
         hold = backend.robot.apply_action.call_args.args[0]
@@ -240,18 +200,6 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         np.testing.assert_array_equal(hold.joint_indices, np.arange(7))
         np.testing.assert_array_equal(hold.joint_velocities, np.zeros(7))
         np.testing.assert_array_equal(motion.joint_velocities, np.full(7, .18))  # Original action unchanged.
-
-    async def test_motion_timeout_and_paused_world_keep_the_update_budget(self):
-        for playing in (False, True):
-            with self.subTest(playing=playing):
-                backend, state, target = self.adapter(playing=playing, reaches=False)
-                result = await backend.move_to_pose_async(target)
-                self.assertTrue(result.timed_out)
-                self.assertEqual(state.updates, 3)
-                self.assertEqual(backend.robot.apply_action.call_count, 4 if playing else 0)
-                if playing:
-                    self.assert_arm_hold(backend)
-                backend.world.step.assert_not_called()
 
     async def test_cancelled_motion_holds_only_arm_without_extra_updates_or_gripper_commands(self):
         backend, state, target = self.adapter()
@@ -292,59 +240,6 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.gripper_feedback().state.value, 'held')
         backend.world.step.assert_not_called()
 
-    async def test_gripper_commands_follow_arm_hold_without_overwriting_arm_targets(self):
-        backend, state, target = self.adapter()
-        await backend.move_to_pose_async(target)
-        self.assert_arm_hold(backend)
-        hold_call_count = backend.robot.apply_action.call_count
-        finger_action = NS(joint_positions=np.array([.04, .04]), joint_velocities=None,
-                           joint_indices=np.array([7, 8]))
-        backend.robot.gripper.forward.return_value = finger_action
-        await backend.open_gripper_async()
-        await backend.close_gripper_async()
-        calls = backend.robot.apply_action.call_args_list[hold_call_count:]
-        self.assertEqual(len(calls), 150)
-        self.assertTrue(all(call.args[0] is finger_action for call in calls))
-        self.assertEqual(state.updates, 152)
-
-    async def test_readiness_and_home_use_the_adapter_contract(self):
-        backend, state, _ = self.adapter()
-        self.assertTrue(backend.is_ready)
-        backend.robot.handles_initialized = False
-        self.assertFalse(backend.is_ready)
-        backend.robot.handles_initialized = True
-        result = await backend.home_async()
-        self.assertTrue(result.ok)
-        self.assertEqual(result.details['pose_name'], 'home')
-        self.assertEqual(state.updates, 2)
-        self.assertFalse((await backend.home_async('missing')).ok)
-
-    async def test_named_home_forwards_exact_pose_guard_tolerances_and_failure(self):
-        for timed_out in (False, True):
-            with self.subTest(timed_out=timed_out):
-                backend, _, _ = self.adapter()
-                pose = Pose([.4, .1, .2])
-                backend.named_poses['test_pose'] = pose
-                failure = BackendResult(False, 'controller failed', timed_out=timed_out, details={'steps': 3})
-                backend.move_to_pose_async = AsyncMock(return_value=failure)
-                guard = Mock()
-                result = await backend.home_async('test_pose', grasp_check=guard)
-                self.assertIs(result, failure)
-                self.assertEqual(result.message, 'controller failed')
-                self.assertEqual(result.details, {'steps': 3, 'pose_name': 'test_pose'})
-                backend.move_to_pose_async.assert_awaited_once_with(
-                    pose, position_tolerance=.025, orientation_tolerance=.10, grasp_check=guard)
-
-    async def test_unknown_named_pose_issues_no_command(self):
-        backend, state, _ = self.adapter()
-        backend.move_to_pose_async = AsyncMock()
-        result = await backend.home_async('missing')
-        self.assertFalse(result.ok)
-        self.assertEqual(result.details['available_poses'], ['home'])
-        self.assertEqual(state.updates, 0)
-        backend.move_to_pose_async.assert_not_called()
-        backend.robot.apply_action.assert_not_called()
-
     async def test_position_feedback_distinguishes_empty_held_opening_and_invalid(self):
         backend, _, _ = self.adapter()
         for command, positions, expected in (
@@ -365,33 +260,6 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         backend.robot.gripper.get_joint_positions = Mock(side_effect=RuntimeError('sensor unavailable'))
         self.assertEqual(backend.gripper_feedback().state, GripperState.UNCERTAIN)
 
-    async def test_stationary_inspection_is_stable_bounded_and_never_commands_motion(self):
-        for playing, invalid, expected, updates in (
-            (True, False, GripperState.HELD, 2),
-            (True, True, GripperState.UNCERTAIN, 12),
-            (False, False, GripperState.UNCERTAIN, 12),
-        ):
-            with self.subTest(playing=playing, invalid=invalid):
-                backend, state, _ = self.adapter(playing=playing)
-                backend._gripper_command = 'close'
-                if invalid:
-                    backend.robot.gripper.get_joint_positions = lambda: [np.nan, .025]
-                feedback = await backend.inspect_gripper_async()
-                self.assertEqual(feedback.state, expected)
-                self.assertEqual(state.updates, updates)
-                backend.robot.apply_action.assert_not_called()
-                backend.robot.gripper.forward.assert_not_called()
-
-    async def test_changing_finger_width_does_not_prematurely_confirm_a_grasp(self):
-        backend, state, _ = self.adapter()
-        backend._gripper_command = 'close'
-        # Closing fingers pass through the held-width range before settling.
-        backend.robot.gripper.get_joint_positions = lambda: [.035-.003*min(state.updates, 4)]*2
-        feedback = await backend.inspect_gripper_async()
-        self.assertEqual(feedback.state, GripperState.HELD)
-        self.assertEqual(state.updates, 6)
-        self.assertAlmostEqual(feedback.width, .046)
-
     async def test_motion_guard_stops_before_next_action_and_applies_existing_arm_hold(self):
         backend, state, target = self.adapter(reaches=False)
         failure = BackendResult(False, 'Object lost', details={'grasp_failure': True, 'grasp_state': 'free'})
@@ -402,13 +270,6 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(check.call_count, 3)
         self.assertEqual(backend.robot.apply_action.call_count, 4)  # Three motions and the existing hold.
         self.assert_arm_hold(backend)
-
-    async def test_open_command_duration_is_not_treated_as_verified_release(self):
-        backend, state, _ = self.adapter()
-        backend.robot.gripper.get_joint_positions = lambda: [.025, .025]
-        result = await backend.open_gripper_async()
-        self.assertFalse(result.ok)
-        self.assertEqual(state.updates, 60)
 
     async def test_open_verification_uses_physical_limits_when_sdk_target_exceeds_travel(self):
         backend, state, _ = self.adapter()

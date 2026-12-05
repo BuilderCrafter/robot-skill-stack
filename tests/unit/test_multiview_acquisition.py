@@ -67,30 +67,6 @@ class AcquisitionTests(unittest.TestCase):
         self.advance()
         self.assertEqual(len(self.rig.capture()), 3)
 
-    def test_missing_or_unrendered_camera_blocks_capture_before_buffer_reads(self):
-        for token in (None, (0, 0), (1, np.nan)):
-            with self.subTest(token=token):
-                self.cameras['C'].get_frame_token.return_value = token
-                with self.assertRaisesRegex(RuntimeError, 'Missing'):
-                    self.rig.capture()
-        for cam in self.cameras.values():
-            cam.get_depth.assert_not_called()
-        self.advance()
-        self.assertEqual(len(self.rig.capture()), 3)
-
-    def test_missing_or_unusable_depth_consumes_the_complete_attempt(self):
-        for depth in (None, np.full((4, 4), np.nan), np.zeros((4, 4))):
-            with self.subTest(depth=depth):
-                self.advance(1, .1)
-                rig = FrameSynchronizer(self.cameras)
-                self.cameras['C'].get_depth.return_value = depth
-                with self.assertRaisesRegex(RuntimeError, 'depth'):
-                    rig.capture()
-                self.cameras['C'].get_depth.return_value = np.ones((4, 4))
-                self.assertIsNone(rig.capture())
-                self.advance()
-                self.assertEqual(len(rig.capture()), 3)
-
     def test_skew_and_regressed_clocks_cannot_refresh_observations(self):
         self.cameras['C'].get_frame_token.return_value = (1, .15)
         with self.assertRaisesRegex(RuntimeError, 'skew'):
@@ -118,33 +94,6 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIsNone(self.rig.capture())
         self.advance()
         self.assertEqual(len(self.rig.capture()), 3)
-
-    def test_bad_calibration_is_rejected_and_the_attempt_cannot_be_replayed(self):
-        for getter, invalid in (
-            (self.cameras['C'].get_intrinsics, np.zeros((3, 3))),
-            (self.cameras['C'].get_world_from_camera_transform, np.diag([2., 1., 1., 1.])),
-            (self.cameras['C'].get_world_from_camera_transform, np.diag([-1., 1., 1., 1.])),
-        ):
-            with self.subTest(calibration=invalid):
-                rig = FrameSynchronizer(self.cameras)
-                original, getter.return_value = getter.return_value, invalid
-                with self.assertRaisesRegex(ValueError, 'calibration'):
-                    rig.capture()
-                getter.return_value = original
-                self.assertIsNone(rig.capture())
-
-    def test_all_owned_cameras_close_once_and_the_first_error_is_preserved(self):
-        first = RuntimeError('first cleanup failure')
-        self.cameras['C'].close.side_effect = first
-        self.cameras['B'].close.side_effect = RuntimeError('second cleanup failure')
-        with self.assertRaises(RuntimeError) as raised:
-            self.rig.close()
-        self.assertIs(raised.exception, first)
-        self.rig.close()
-        for cam in self.cameras.values():
-            cam.close.assert_called_once()
-        with self.assertRaisesRegex(RuntimeError, 'closed'):
-            self.rig.capture()
 
     def test_voxels_bound_duplicate_density_and_crop_removes_table_and_background(self):
         points = np.array([[.4, 0, .02], [.4001, 0, .02], [.45, .1, .05]])

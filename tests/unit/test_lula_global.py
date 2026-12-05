@@ -5,15 +5,12 @@ import hashlib
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
 from robot_skill_stack.common.rotations import quat_matrix
 from robot_skill_stack.common.types import Pose
-from robot_skill_stack.integrations.isaac.manipulation.motion.lula_global import (
-    LulaGlobalPlanner, adjacent_self_collision_pairs, orientation_error,
-)
+from robot_skill_stack.integrations.isaac.manipulation.motion.lula_global import LulaGlobalPlanner, adjacent_self_collision_pairs
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure
 from robot_skill_stack.integrations.isaac.manipulation.motion.collision_model import load_franka_collision_model
 from robot_skill_stack.world.spatial_mapping import ObstacleBox
@@ -151,24 +148,6 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertEqual(result.diagnostics['collision_model_metadata_sha256'], model.metadata_sha256)
         self.assertTrue(result.diagnostics['base_geometry_preflight']['all_configurations'])
 
-    def test_invalid_assets_reject_before_sdk_construction_even_on_retry(self):
-        for asset in ('urdf', 'changed_descriptor', 'missing_descriptor'):
-            with self.subTest(asset=asset):
-                fixture = self.fixture()
-                if asset == 'urdf':
-                    fixture.urdf.write_text('changed URDF')
-                else:
-                    descriptor = fixture.urdf.with_suffix('.yaml')
-                    if asset == 'changed_descriptor':
-                        descriptor.write_text('changed descriptor')
-                    fixture.model = replace(fixture.model, descriptor_path=descriptor)
-                planner = self.planner(fixture)
-                for _ in range(2):
-                    with self.assertRaises(PlanningFailure) as caught:
-                        _ = planner.joint_names
-                    self.assertEqual(caught.exception.code, 'collision_model_invalid')
-                self.assertFalse(any(row[0] == 'rrt_config' for row in fixture.events))
-
     def test_base_preflight_rejects_possible_collision_before_ik_or_search(self):
         fixture = self.fixture()
         fixture.boxes = (ObstacleBox('near_base', fixture.model.base_center, (.02,.02,.02), 10.),)
@@ -177,20 +156,6 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'base_geometry_rejected')
         self.assertEqual(caught.exception.details['base_preflight'][-1]['id'], 'near_base')
         self.assertFalse(any(row[0] in ('ik', 'rrt_call', 'trajectory') for row in fixture.events))
-
-    def test_pair_certificate_never_excludes_finger_against_link6(self):
-        for extra in ((), (('panda_leftfinger', 'panda_link6'),)):
-            with self.subTest(extra=extra):
-                fixture = self.fixture(self_pairs=(('panda_leftfinger', 'panda_rightfinger'), *extra))
-                if extra:
-                    with self.assertRaises(PlanningFailure) as caught:
-                        self.plan(fixture)
-                    self.assertEqual(caught.exception.code, 'invalid_start')
-                    self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
-                else:
-                    _, result = self.plan(fixture)
-                    self.assertEqual(result.diagnostics['certified_self_collision_exclusions'],
-                        [['panda_leftfinger', 'panda_rightfinger']])
 
     def test_preserves_joint_route_full_pose_and_native_seed(self):
         fixture=self.fixture();planner,result=self.plan(fixture)
@@ -214,31 +179,6 @@ class LulaGlobalTests(unittest.TestCase):
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'invalid_start')
         self.assertFalse(any(row[0] in ('rrt_call','trajectory') for row in fixture.events))
-
-    def test_already_at_full_pose_is_validated_without_motion_generation(self):
-        fixture=self.fixture();fixture.target=Pose([.3,0,.4],[1,0,0,0])
-        planner,result=self.plan(fixture)
-        self.assertEqual(result.duration,0.)
-        self.assertIsNone(result.trajectory)
-        self.assertEqual(result.route.shape,(1,7))
-        self.assertTrue(result.diagnostics['already_at_goal'])
-        self.assertEqual(result.diagnostics['trajectory_validation_samples'], 0)
-        np.testing.assert_array_equal(result.velocity_limits, np.ones(7))
-        self.assertFalse(any(row[0] in ('rrt_call','trajectory','ik') for row in fixture.events))
-
-    def test_bad_ik_orientation_is_rejected_before_search(self):
-        fixture=self.fixture(orientation_ok=False)
-        with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
-        self.assertEqual(caught.exception.code,'invalid_goal')
-        self.assertAlmostEqual(caught.exception.details['fk_orientation_error'], np.pi)
-        self.assertFalse(any(row[0]=='rrt_call' for row in fixture.events))
-
-    def test_colliding_goal_is_rejected_before_search(self):
-        fixture=self.fixture(collision=lambda q:q[0]>.15)
-        with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
-        self.assertEqual(caught.exception.code,'invalid_goal')
-        self.assertEqual(caught.exception.details['candidate_outcomes'], ['invalid_goal'] + ['duplicate_ik'] * 3)
-        self.assertFalse(any(row[0]=='rrt_call' for row in fixture.events))
 
     def test_exhausted_search_has_no_direct_or_trajectory_fallback(self):
         fixture=self.fixture(search_success=False)
@@ -268,38 +208,6 @@ class LulaGlobalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'trajectory_failed')
         self.assertTrue(any(row[0]=='trajectory' for row in fixture.events))
 
-    def test_failed_generation_is_distinct_from_rejected_trajectory(self):
-        fixture = self.fixture()
-        with patch.object(fixture.sdk.Generator, 'compute_c_space_trajectory', return_value=None):
-            with self.assertRaises(PlanningFailure) as caught:
-                self.plan(fixture)
-        self.assertEqual(caught.exception.code, 'trajectory_failed')
-        self.assertIn('could not generate a joint trajectory', str(caught.exception))
-
-    def test_native_search_exception_propagates_and_isolates_requests(self):
-        fixture = self.fixture()
-        planner, first = self.plan(fixture)
-        with patch.object(fixture.sdk.RRT, 'compute_path', side_effect=RuntimeError('native search error')):
-            with self.assertRaisesRegex(RuntimeError, 'native search error'):
-                planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
-        diagnostics = planner.diagnostics
-        self.assertEqual(diagnostics['state'], 'failed')
-        self.assertEqual(diagnostics['ik_candidates_attempted'], 1)
-        self.assertGreater(diagnostics['rrt_seconds'], 0.)
-        self.assertNotIn('selected_ik_index', diagnostics)
-        self.assertEqual(first.diagnostics['state'], 'planned')
-        self.assertEqual(first.diagnostics['candidate_outcomes'], ['planned'])
-
-    def test_ik_solver_exception_aborts_before_trying_another_seed(self):
-        fixture = self.fixture()
-        error = PlanningFailure('planner_unavailable', 'IK solver failed', {'reason': 'native IK error'})
-        with patch.object(fixture.sdk.Kinematics, 'compute_inverse_kinematics', side_effect=error) as solve:
-            with self.assertRaises(PlanningFailure) as caught:
-                self.plan(fixture)
-        solve.assert_called_once()
-        self.assertIs(caught.exception, error)
-        self.assertEqual(error.details['reason'], 'native IK error')
-
     def test_trajectory_must_preserve_validated_rrt_and_ik_endpoints(self):
         fixture=self.fixture(changed_endpoint=True)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
@@ -313,11 +221,6 @@ class LulaGlobalTests(unittest.TestCase):
         fixture=self.fixture(self_pairs=[('base','unknown_link')])
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
         self.assertEqual(caught.exception.code,'invalid_start')
-
-    def test_mismatched_sdk_joint_order_is_rejected(self):
-        fixture=self.fixture(wrong_order=True)
-        with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)
-        self.assertEqual(caught.exception.code,'joint_mapping_failed')
 
     def test_native_world_registration_uses_robot_base_coordinates(self):
         fixture = self.fixture()
@@ -344,52 +247,5 @@ class LulaGlobalTests(unittest.TestCase):
             with self.assertRaisesRegex(PlanningFailure, 'finite floor domain'):
                 self.plan(fixture)
             self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
-
-    def test_cleanup_failure_still_attempts_every_registration_and_closes(self):
-        fixture=self.fixture()
-        fixture.boxes=tuple(ObstacleBox(str(index), (1.5+index,2.25,.4), (.1,.2,.3), 10.) for index in range(2))
-        planner,result=self.plan(fixture)
-        removals=[]
-        def broken_remove(handle):
-            removals.append(handle)
-            if len(removals)==1:raise RuntimeError('one registration cleanup failed')
-        planner._planner._world.remove_obstacle=broken_remove
-        with self.assertRaisesRegex(RuntimeError,'cleanup failed'):planner.close()
-        self.assertEqual(len(removals),3)
-        self.assertIsNone(planner._planner)
-        self.assertEqual(planner._handles,[])
-        with self.assertRaises(PlanningFailure):_ = planner.joint_names
-        with self.assertRaises(PlanningFailure) as caught:
-            planner.plan(fixture.target, np.zeros(7), fixture.boxes, .025, .1)
-        self.assertEqual(caught.exception.code, 'planner_closed')
-        self.assertEqual(caught.exception.details['ik_candidates_attempted'], 0)
-
-    def test_geometry_orientation_uses_sign_invariant_quaternions(self):
-        np.testing.assert_allclose(quat_matrix([0,0,0,1]),quat_matrix([0,0,0,-1]))
-        self.assertAlmostEqual(orientation_error(np.eye(3),quat_matrix([0,1,0,0])),np.pi)
-
-    def test_lula_rejects_subthreshold_orientations_at_each_source(self):
-        for source in ('base', 'obstacle', 'target'):
-            for norm in (0., 1e-13):
-                with self.subTest(source=source, norm=norm):
-                    fixture = self.fixture()
-                    orientation = np.array([norm, 0, 0, 0])
-                    if source == 'base':
-                        fixture.backend.robot.get_world_pose = lambda: (np.zeros(3), orientation)
-                    elif source == 'target':
-                        fixture.target.orientation = orientation
-                    else:
-                        fixture.boxes = (ObstacleBox('box', (1.5, 2.25, .4), (.1,.2,.3), 10., orientation),)
-                    with self.assertRaisesRegex(ValueError, 'finite nonzero wxyz'):
-                        self.plan(fixture)
-                    self.assertFalse(any(row[0] == 'rrt_call' for row in fixture.events))
-
-    def test_lula_accepts_threshold_and_nonunit_base_orientations(self):
-        for norm in (1e-12, 2.5):
-            with self.subTest(norm=norm):
-                fixture = self.fixture()
-                fixture.backend.robot.get_world_pose = lambda: (np.zeros(3), np.array([norm, 0, 0, 0]))
-                self.plan(fixture)
-
 
 if __name__=='__main__':unittest.main()

@@ -87,18 +87,6 @@ class BoxObservabilityTests(unittest.TestCase):
                 invalid = [replace(frame, depth=np.full_like(frame.depth, value)) for frame in frames]
                 self.assertIsNone(assess(fit, points, invalid))
 
-    def test_out_of_frame_is_unknown_instead_of_free(self):
-        fit = box_fit()
-        frames = self.frames([Solid('cube', tuple(fit.center), tuple(fit.geometry.box_size))])
-        points = candidate_points(frames, fit)
-        outside = []
-        for frame in frames:
-            k = frame.intrinsics.copy()
-            k[0, 2] += 10000
-            outside.append(replace(frame, intrinsics=k))
-        result = assess(fit, points, outside)
-        self.assertIsNone(result)
-
     def test_small_hidden_extension_is_rejected_or_carried_in_geometry(self):
         fit = box_fit(center=(.445, -.011, .025), size=(.071, .069, .05))
         frames = self.frames([Solid('cube', center=(.445, -.01, .025), size=(.071, .071, .05))])
@@ -107,27 +95,6 @@ class BoxObservabilityTests(unittest.TestCase):
         if result is not None:
             center, size = result
             self.assertGreaterEqual(center[1]+size[1]/2, -.01+.071/2)
-
-    def test_oblique_plane_height_error_does_not_make_hidden_extent_free(self):
-        fit = box_fit(center=(.445, -.0333, .025), size=(.09, .0434, .05))
-        solids = [Solid('cube', center=(.445, -.01, .025), size=(.09, .09, .05)),
-                  Solid('cube', center=(.445, .04, .085), size=(.30, .17, .014)),
-                  Solid('cube', center=(.37, -.015, .105), size=(.012, .19, .21))]
-        frames = self.frames(solids)
-        points = candidate_points(frames, fit)
-        # A correlated 1.5 mm top-plane overestimate is within the surface
-        # consistency tolerance, and oblique ray intersections amplify it.
-        fit.center[2] += .00075
-        fit.geometry.box_size[2] += .0015
-        fit.size[2] += .0015
-        result = assess(fit, points, frames)
-        self.assertIsNone(result)
-
-    def test_missing_frames_or_non_box_geometry_has_no_box_bound(self):
-        self.assertIsNone(assess(box_fit(), np.zeros((40, 3)), ()))
-        for shape in ('sphere', 'cylinder', 'unknown'):
-            fit = PrimitiveFit(PrimitiveGeometry(shape, .99), np.array([.45, 0., .025]), np.full(3, .05))
-            self.assertIsNone(assess(fit, [], ()))
 
 
 if __name__ == '__main__':

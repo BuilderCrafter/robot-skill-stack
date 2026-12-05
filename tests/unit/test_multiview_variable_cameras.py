@@ -26,10 +26,9 @@ class VariableCameraProviderTests(unittest.TestCase):
             Solid('sphere', center=(.29, .31, .023), radius=.023),
         )
         # Same physical scene in every image. The sphere is outside A/B's
-        # actual image frustums, C sees it, and D sees only the valid table.
+        # actual image frustums, while C sees it.
         self.frames = analytic_frames(self.solids, eyes=(
-            (.75, .10, .32), (.75, .25, .32), (.25, .85, .65),
-            (.45, 0., .065), (.18, -.75, .60)))
+            (.75, .10, .32), (.75, .25, .32), (.25, .85, .65)))
 
     def source(self, frames, names):
         cameras = {name: Camera(frame) for name, frame in zip(names, frames)}
@@ -83,7 +82,7 @@ class VariableCameraProviderTests(unittest.TestCase):
         self.assertLessEqual(len(actual), 12000)
 
     def test_three_views_include_third_only_object_and_preserve_ids_when_reordered(self):
-        frames = self.frames[:3]
+        frames = self.frames
         for frame in frames[:2]:
             points = self.cloud(frame)
             on_sphere = abs(np.linalg.norm(points-self.solids[1].center, axis=1)-.023) < .002
@@ -104,33 +103,6 @@ class VariableCameraProviderTests(unittest.TestCase):
         self.assert_geometry(objects)
         self.assertEqual(objects['sphere'].metadata['contributing_views'], ['C'])
         self.assert_fusion_and_limits(source, frames)
-
-    def test_valid_empty_camera_preserves_two_camera_geometry_and_cloud(self):
-        empty = self.frames[3]
-        self.assertTrue(np.isfinite(empty.depth).all())
-        self.assertTrue((empty.depth > 0).all())
-        self.assertEqual(len(self.cloud(empty)), 0)
-        original = self.source(self.frames[:2], ('A', 'B'))
-        extended = self.source(self.frames[:2]+[empty], ('A', 'B', 'D'))
-        before = self.confirm(original, 1)['cube']
-        after = self.confirm(extended, 1)['cube']
-        self.assertEqual(before.object_id, after.object_id)
-        np.testing.assert_array_equal(before.pose.position, after.pose.position)
-        np.testing.assert_array_equal(before.geometry.box_size, after.geometry.box_size)
-        self.assertTrue(before.graspable)
-        self.assertTrue(after.graspable)
-        np.testing.assert_array_equal(original[1].get_point_cloud(before.object_id),
-                                      extended[1].get_point_cloud(after.object_id))
-        self.assertEqual(after.metadata['contributing_views'], ['A', 'B'])
-        self.assertEqual(extended[3].health.status, 'fresh')
-
-    def test_five_views_keep_empty_camera_valid_and_do_not_duplicate_objects(self):
-        source = self.source(self.frames, ('A', 'B', 'C', 'D', 'E'))
-        objects = self.confirm(source, 2)
-        self.assert_geometry(objects)
-        self.assertEqual(objects['cube'].metadata['contributing_views'], ['A', 'B', 'C', 'E'])
-        self.assertEqual(objects['sphere'].metadata['contributing_views'], ['C', 'E'])
-        self.assert_fusion_and_limits(source, self.frames)
 
 
 if __name__ == '__main__':

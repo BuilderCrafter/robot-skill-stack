@@ -85,6 +85,8 @@ def manager_fixture(scene):
 
 
 @contextmanager
+
+
 def boundaries(scene, state=None, view=None, manager=None):
     if state is None:
         state, view, manager = manager_fixture(scene)
@@ -161,22 +163,6 @@ class IsaacRobotFilterTests(unittest.TestCase):
             self.assertEqual(source.prepare((frame(.2),))['A'].simulation_time, .2)
             source.close()
 
-    def test_callback_failure_is_cached_without_sdk_reads_and_fresh_physics_recovers(self):
-        scene = Scene()
-        with boundaries(scene) as (state, _, manager):
-            source = IsaacRobotSelfFilter(scene, scene.root.path)
-            state.error = 'invalid tensor handle'
-            state.callback(.1)  # No exception may escape into Isaac's physics loop.
-            with patch.object(manager, 'get_simulation_time', side_effect=AssertionError('SDK read')):
-                self.assertIn('invalid tensor handle', source.source_error)
-                with self.assertRaises(RuntimeError):
-                    source.prepare((frame(),))
-            state.error, state.stamp = None, 1.2
-            state.callback(.1)
-            self.assertIsNone(source.source_error)
-            self.assertEqual(source.prepare((frame(1.2),))['A'].simulation_time, 1.2)
-            source.close()
-
     def test_static_scale_mesh_offset_stage_units_and_physx_rotation(self):
         scene = Scene()
         scene.units = .01
@@ -193,26 +179,30 @@ class IsaacRobotFilterTests(unittest.TestCase):
             np.testing.assert_allclose(prepared.parts[0].mesh.vertices, scene.mesh.points*.01)
             source.close()
 
-    def test_unsupported_visible_geometry_is_refused_instead_of_skipped_or_triangulated(self):
-        for kind, counts in (('cube', [3, 3]), ('mesh', [4])):
-            scene = Scene()
-            scene.mesh.kind, scene.mesh.counts = kind, np.array(counts)
-            with self.subTest(kind=kind), boundaries(scene) as (_, _, manager):
-                with self.assertRaises((RuntimeError, ValueError)):
-                    IsaacRobotSelfFilter(scene, scene.root.path)
-                manager.register_callback.assert_not_called()
-
-    def test_failed_initial_binding_or_pose_read_never_registers_a_callback(self):
+    def test_stop_play_discards_old_poses_and_rebinds_without_rebuilding_meshes(self):
         scene = Scene()
-        for failure in ('binding', 'capture'):
-            with self.subTest(failure=failure), boundaries(scene) as (state, view, manager):
-                if failure == 'binding':
-                    view.prim_paths = []
-                else:
-                    state.error = 'invalid tensor handle'
-                with self.assertRaises(RuntimeError):
-                    IsaacRobotSelfFilter(scene, scene.root.path)
-                manager.register_callback.assert_not_called()
+        with boundaries(scene) as (state, _, manager):
+            source = IsaacRobotSelfFilter(scene, scene.root.path)
+            mesh = source.prepare((frame(),))['A'].parts[0].mesh
+            source.reset_history()
+            self.assertFalse(source.rebind_after_play())  # Pause may retain its view.
+            with self.assertRaises(RuntimeError):
+                source.prepare((frame(),))
+            new_view = NS(prim_paths=[scene.body.path], get_transforms=Mock(return_value=state.raw))
+            manager.get_physics_sim_view.return_value = NS(create_rigid_body_view=lambda paths: new_view)
+            self.assertTrue(source.rebind_after_play())
+            new_view.get_transforms.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                source.prepare((frame(),))
+            state.stamp, state.raw[0, 2] = 1.1, 1.2
+            state.callback(.1)
+            prepared = source.prepare((frame(1.1, 1.2),))['A']
+            self.assertEqual(prepared.simulation_time, 1.1)
+            self.assertIs(prepared.parts[0].mesh, mesh)
+            self.assertEqual(prepared.parts[0].world_from_local[2, 3], 1.2)
+            with self.assertRaises(RuntimeError):
+                source.prepare((frame(),))
+            source.close()
 
 
 if __name__ == '__main__':

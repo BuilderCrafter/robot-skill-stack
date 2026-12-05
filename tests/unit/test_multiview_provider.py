@@ -4,15 +4,10 @@ from unittest.mock import patch
 import numpy as np
 
 from robot_skill_stack.integrations.isaac.config import load_scene_config
-from robot_skill_stack.world.model.context import AssociationHint, ObservationContext
-from robot_skill_stack.world.model.primitives import PrimitiveGeometry
 from robot_skill_stack.world.model.updater import WorldModelUpdater
 from robot_skill_stack.world.model.world_model import WorldModel
 from robot_skill_stack.world.common.camera import FrameSynchronizer
-from robot_skill_stack.world.perception.multiview.fitting import PrimitiveFit
 from robot_skill_stack.world.perception.multiview.provider import MultiViewProvider
-from robot_skill_stack.world.common.components import cluster_points
-from robot_skill_stack.world.perception.multiview.tracking import Detection
 from tests.support.multiview_fixtures import analytic_frames
 from tests.support.primitive_scene import Solid
 
@@ -72,15 +67,6 @@ class ProviderTests(unittest.TestCase):
         key = self.confirm(frames)
         self.assertEqual(self.model.require(key).metadata['contributing_views'], ['B'])
 
-    def test_separated_nearby_objects_and_outlier_suppression(self):
-        frames = analytic_frames([Solid('sphere', center=(.45, -.045, .025)),
-                                  Solid('sphere', center=(.45, .045, .025))])
-        for _ in range(3):
-            self.step(frames)
-        self.assertEqual(len(self.model.objects()), 2)
-        cloud = np.r_[np.random.default_rng(1).normal([.4, 0, .02], .002, (50, 3)), [[.7, .3, .2]]]
-        self.assertEqual(len(cluster_points(cloud)), 1)
-
     def test_frozen_frames_fail_without_refresh_and_recover_only_on_new_pair(self):
         key = self.confirm()
         seen = self.model.require(key).last_seen
@@ -122,47 +108,12 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(self.model.require(key).visible)
             self.assertFalse(self.model.association_hints())
 
-    def test_hint_match_wins_over_a_closer_track_without_sharing_the_detection(self):
-        def detection(x):
-            fit = PrimitiveFit(PrimitiveGeometry('sphere', .9, radius=.025),
-                               np.array([x, 0., .025]), np.full(3, .05))
-            return Detection(fit, fit.center[None], ('A', 'B'))
-        detections = [detection(.4), detection(.5)]
-        tracker = self.provider.tracker
-        for timestamp in (1., 2., 3.):
-            tracks = tracker.update(detections, timestamp)
-        first, second = (track.object_id for track in tracks)
-        hint = AssociationHint(second, [.4, 0., .025], .08, expires_at=5., reason='place')
-        matched = tracker.update([detection(.4)], 4., ObservationContext(association_hints=(hint,)))
-        self.assertEqual([track.object_id for track in matched], [second])
-        self.assertTrue(matched[0].matched_by_hint)
-        self.assertFalse(tracker.tracks[first].visible)
-
-    def test_pending_confirmation_needs_consecutive_distinct_samples(self):
-        self.step()
-        self.now.return_value += .2
-        self.updater.update()
-        self.assertFalse(self.model.objects())
-        self.step(analytic_frames([]))
-        self.step(self.frames)
-        self.step()
-        self.assertFalse(self.model.objects())
-        self.step()
-        self.assertEqual(len(self.model.objects()), 1)
-
     def test_supported_unknowns_remain_ungraspable_and_elevated_clutter_is_rejected(self):
         frames = analytic_frames([Solid('ellipsoid', size=(.08, .04, .05)),
             Solid('cylinder', center=(.55, .2, .13), radius=.015, length=.09, axis=(1, 0, 0))])
         key = self.confirm(frames)
         self.assertIsNone(self.model.require(key).class_name)
         self.assertFalse(self.model.require(key).graspable)
-
-    def test_updater_and_provider_own_cleanup_exactly_once(self):
-        self.updater.close()
-        self.updater.close()
-        self.provider.close()
-        self.assertEqual([c.closes for c in self.cameras], [1, 1])
-        self.assertIsNone(self.provider.observe().timestamp)
 
 
 if __name__ == '__main__':

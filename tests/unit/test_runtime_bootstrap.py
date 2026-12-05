@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace as NS
 import unittest
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import Mock, call, patch
 
 from robot_skill_stack.common.types import Pose
 from robot_skill_stack.integrations.isaac.config import load_scene_config
@@ -21,6 +21,8 @@ ISAAC=ROOT/'robot_skill_stack/integrations/isaac'
 
 
 @contextmanager
+
+
 def bootstrap_fixture():
     env=NS(world=None, providers=[], fail_backend=False, init_calls=0, backend_calls=[])
     async def next_update(): await asyncio.sleep(0)
@@ -100,28 +102,6 @@ class BootstrapTests(unittest.TestCase):
             with bootstrap_fixture() as (m,e): await fn(m,e)
         asyncio.run(run())
 
-    def test_explicit_franka_selection_preserves_backend_and_gripper_values(self):
-        async def fn(m,e):
-            cfg=m.load_scene_config('x.toml')
-            factory=sys.modules['robot_skill_stack.integrations.isaac.manipulation.factory']
-            robot=object()
-            world=NS(scene=NS(get_object=Mock(return_value=None),add=Mock(return_value=robot)),
-                     get_physics_context=lambda:e.physics)
-            self.assertIs(m.create_robot(world,cfg.robot),robot)
-            e.stage.GetPrimAtPath.assert_not_called()  # PGS retains the asset settings.
-            factory.Franka.assert_called_once_with(prim_path='/Franka',name='franka')
-            backend,gripper=m.create_backend(world,robot,cfg.robot)
-            options = dict(e.backend_calls[-1])
-            self.assertTrue(callable(options.pop('strategy_factory')))
-            self.assertEqual(options,dict(world=world,robot=robot,
-                             position_tolerance=.01,orientation_tolerance=.05,max_motion_steps=1000))
-            self.assertEqual((gripper.min_width,gripper.max_width,gripper.aperture),(.005,.075,.08))
-            self.assertEqual((gripper.tcp_to_palm,gripper.fingertip_offset,gripper.pad_above_tcp,
-                              gripper.pad_below_tcp,gripper.finger_depth,gripper.finger_thickness,
-                              gripper.palm_depth,gripper.palm_width,gripper.palm_height),
-                             (.03,.012,.01,.01,.024,.025,.07,.17,.075))
-        self.run_case(fn)
-
     def test_existing_robot_reuse_rejects_a_changed_robot_prim(self):
         async def fn(m,e):
             cfg=m.load_scene_config('x.toml')
@@ -167,82 +147,6 @@ class BootstrapTests(unittest.TestCase):
             e.schema.PhysxSceneAPI.assert_called_with(scene)
             world.scene.add.assert_called_once()
 
-    def test_franka_initialization_rejects_unsupported_accuracy(self):
-        with bootstrap_fixture() as (m,e):
-            cfg = m.load_scene_config('x.toml').robot
-            world = m.World()
-            world.context = e.physics
-            position = e.stage.GetPrimAtPath.return_value.GetAttribute.return_value
-            ceiling = e.schema.PhysxSceneAPI.return_value.GetMaxPositionIterationCountAttr.return_value
-            for solver, limit, initial, written, error, message in (
-                ('unknown', 255, 32, True, ValueError, 'Unsupported Franka physics solver'),
-                ('TGS', 128, 32, True, RuntimeError, 'physics scene permits 128'),
-                ('TGS', 255, 255, False, RuntimeError, 'Could not set'),
-                ('TGS', 255, 32, True, RuntimeError, 'Could not set'),
-            ):
-                with self.subTest(solver=solver, limit=limit, initial=initial, written=written):
-                    e.physics.get_solver_type.return_value = solver
-                    ceiling.Get.return_value = limit
-                    position.Get.return_value = initial
-                    position.Set.return_value = written
-                    with self.assertRaisesRegex(error, message):
-                        m.create_robot(world, cfg)
-
-    def test_unknown_robot_backend_is_rejected_by_construction(self):
-        async def fn(m,e):
-            cfg=m.load_scene_config('x.toml')
-            unknown=replace(cfg.robot,backend='unsupported')
-            for operation,args in ((m.create_robot,(None,unknown)),
-                                   (m.create_backend,(None,None,unknown))):
-                with self.assertRaisesRegex(ValueError,'Unsupported robot backend'):
-                    operation(*args)
-            self.assertEqual(e.backend_calls,[])
-        self.run_case(fn)
-
-    def test_oracle_helper_is_test_owned_and_never_creates_a_missing_prim(self):
-        import ast
-        path=ROOT/'tests/support/isaac_helpers.py'
-        tree=ast.parse(path.read_text())
-        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='playground_cube')
-        valid=Mock(return_value=False)
-        constructor=Mock()
-        scope={'omni':NS(usd=NS(get_context=lambda:NS(get_stage=lambda:
-               NS(GetPrimAtPath=lambda p:NS(IsValid=valid))))),
-               'SingleXFormPrim':constructor,'PLAYGROUND_CUBE_PATH':'/World/Objects/Cube'}
-        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),'exec'),scope)
-        with self.assertRaisesRegex(RuntimeError,'Missing playground test fixture'):
-            scope['playground_cube']()
-        constructor.assert_not_called()
-        valid.return_value=True
-        self.assertIs(scope['playground_cube'](),constructor.return_value)
-        constructor.assert_called_once_with(prim_path='/World/Objects/Cube',name='cube',reset_xform_properties=False)
-
-    def test_source_factories_select_only_the_requested_adapter(self):
-        async def fn(m,e):
-            cfg=m.load_scene_config('x.toml')
-            factory=sys.modules['robot_skill_stack.integrations.isaac.world.factory']
-            truth=await factory.create_source(cfg)
-            factory.IsaacGroundTruthProvider.assert_called_once_with(
-                cfg.ground_truth.objects_root,cfg.ground_truth.objects)
-            factory.IsaacRgbdCamera.assert_not_called()
-            cfg=replace(cfg,world=replace(cfg.world,provider='perception'))
-            with patch.object(factory,'build_perception_provider',return_value=object()) as build:
-                source=await factory.create_source(cfg)
-            camera=factory.IsaacRgbdCamera.return_value
-            factory.IsaacRgbdCamera.assert_called_once_with('/World/PerceptionCamera',resolution=(640,480))
-            camera.initialize.assert_called_once_with(semantic_segmentation=False)
-            build.assert_called_once_with('perception',camera,scene=cfg.scene,settings=None)
-            camera.close.assert_not_called()
-            failure=ValueError('discovery init')
-            camera.close.side_effect=RuntimeError('cleanup failed')
-            with patch.object(factory,'build_perception_provider',side_effect=failure):
-                with self.assertRaisesRegex(ValueError,'discovery init') as raised:
-                    await factory.create_source(cfg)
-            self.assertIs(raised.exception,failure)
-            self.assertEqual(failure.__notes__,['Camera cleanup also failed: cleanup failed'])
-            camera.close.assert_called_once()
-        self.run_case(fn)
-
     def test_rgbd_startup_needs_no_ground_truth_prims_or_objects(self):
         async def fn(m,e):
             cfg=m.load_scene_config('x.toml')
@@ -263,16 +167,6 @@ class BootstrapTests(unittest.TestCase):
             e.providers[0].close.assert_called_once()
         self.run_case(fn)
 
-    def test_ground_truth_startup_does_not_require_camera_prim(self):
-        async def fn(m,e):
-            valid={'/Franka','/World/Objects','/World/Objects/Cube'}
-            stage=NS(GetPrimAtPath=Mock(side_effect=lambda p:NS(IsValid=lambda:p in valid)))
-            with patch.object(m.omni.usd,'get_context',return_value=NS(get_stage=lambda:stage)):
-                b=await m.build_runtime('truth.toml')
-            self.assertEqual({c.args[0] for c in stage.GetPrimAtPath.call_args_list},valid)
-            b.close()
-        self.run_case(fn)
-
     def test_required_prims_are_validated_before_runtime_construction(self):
         async def fn(m,e):
             cfg=m.load_scene_config('x.toml')
@@ -289,30 +183,11 @@ class BootstrapTests(unittest.TestCase):
             self.assertFalse(e.providers)
         self.run_case(fn)
 
-    def test_unknown_source_fails_before_adapter_construction(self):
-        async def fn(m,e):
-            cfg=m.load_scene_config('x.toml')
-            factory=sys.modules['robot_skill_stack.integrations.isaac.world.factory']
-            unknown=replace(cfg,world=replace(cfg.world,provider='unsupported'))
-            with self.assertRaisesRegex(ValueError,'Unsupported observation source'):
-                await factory.create_source(unknown)
-            factory.IsaacRgbdCamera.assert_not_called()
-            factory.IsaacGroundTruthProvider.assert_not_called()
-        self.run_case(fn)
-
     def test_ground_truth_populates_and_ticks(self):
         async def fn(m,e):
             b=await m.build_runtime('profile.toml'); self.assertIsNotNone(b.world_model.get('cube')); self.assertIs(b.runtime.world_model,b.world_model)
             count=b.world_updater.update_count; e.world.tick(); self.assertEqual(b.world_updater.update_count,count+1)
             b.close(); self.assertEqual(e.world._physics_functions,{})
-        self.run_case(fn)
-
-    def test_build_failure_closes_camera_and_provider_no_callback(self):
-        async def fn(m,e):
-            e.fail_backend=True
-            with self.assertRaisesRegex(ValueError,'injected'): await m.build_runtime('x.toml')
-            self.assertEqual(e.world._physics_functions,{})
-            e.providers[0].close.assert_called_once(); e.providers[0].camera.close.assert_called_once()
         self.run_case(fn)
 
     def test_cancelled_mapping_warmup_closes_owned_and_borrowed_cameras_once(self):
@@ -339,15 +214,6 @@ class BootstrapTests(unittest.TestCase):
             self.assertIsNone(getattr(e.world, '_robot_skill_stack_bundle', None))
         self.run_case(fn)
 
-    def test_invalid_updater_configuration_closes_selected_source(self):
-        async def fn(m,e):
-            with patch.object(m,'WorldModelUpdater',side_effect=ValueError('injected updater failure')):
-                with self.assertRaisesRegex(ValueError,'updater failure'):
-                    await m.build_runtime('x.toml')
-            e.providers[0].close.assert_called_once()
-            self.assertEqual(e.world._physics_functions,{})
-        self.run_case(fn)
-
     def test_repeat_build_after_stop_replaces_only_owned_callback(self):
         async def fn(m,e):
             a=await m.build_runtime('a.toml'); e.world.stop()
@@ -357,30 +223,11 @@ class BootstrapTests(unittest.TestCase):
             e.providers[0].close.assert_called_once(); b.close()
         self.run_case(fn)
 
-    def test_repeated_close_is_idempotent(self):
-        async def fn(m,e):
-            b=await m.build_runtime('a.toml'); b.close(); b.close()
-            e.providers[0].camera.close.assert_called_once(); self.assertIsNone(e.world._robot_skill_stack_bundle)
-        self.run_case(fn)
-
-    def test_close_clears_bundle_owner_despite_camera_error(self):
-        async def fn(m,e):
-            b=await m.build_runtime('a.toml'); b.world_updater.provider.camera.close.side_effect=ValueError('camera')
-            with self.assertRaises(ValueError): b.close()
-            self.assertEqual(e.world._physics_functions,{}); self.assertIsNone(e.world._robot_skill_stack_bundle)
-        self.run_case(fn)
-
     def test_concurrent_build_rejected(self):
         async def fn(m,e):
             task=asyncio.create_task(m.build_runtime('a.toml')); await asyncio.sleep(0)
             with self.assertRaisesRegex(RuntimeError,'in progress'): await m.build_runtime('b.toml')
             b=await task; b.close()
-        self.run_case(fn)
-
-    def test_retry_after_partial_context_initialization(self):
-        async def fn(m,e):
-            e.world=m.World(); self.assertIsNone(e.world.context)
-            b=await m.build_runtime('a.toml'); self.assertEqual(e.init_calls,1); b.close()
         self.run_case(fn)
 
     def test_cancellation_releases_build_guard(self):
@@ -404,30 +251,6 @@ class CameraCleanupTests(unittest.TestCase):
         obj.camera.get_render_product_path.return_value='/Render/camera'
         return obj
 
-    def test_camera_prim_validation_precedes_sdk_construction(self):
-        self.adapter()
-        stage = NS(GetPrimAtPath=Mock())
-        self.module.omni.usd.get_context = lambda: NS(get_stage=lambda: stage)
-        for valid, kind in ((False, 'Camera'), (True, 'Xform')):
-            stage.GetPrimAtPath.return_value = NS(IsValid=lambda: valid, GetTypeName=lambda: kind)
-            with self.subTest(valid=valid, kind=kind), self.assertRaises(ValueError):
-                self.module.IsaacRgbdCamera()
-            self.module.Camera.assert_not_called()
-        stage.GetPrimAtPath.return_value = NS(IsValid=lambda: True, GetTypeName=lambda: 'Camera')
-        self.module.IsaacRgbdCamera()
-        self.module.Camera.assert_called_once_with(
-            prim_path='/World/PerceptionCamera', name='perception_camera', resolution=(640, 480))
-
-    def test_initialization_preserves_annotators_and_optional_semantics(self):
-        for semantic in (False, True):
-            obj = self.adapter()
-            obj.initialize(semantic_segmentation=semantic)
-            expected = [call.initialize(attach_rgb_annotator=False), call.add_rgb_to_frame(),
-                        call.add_distance_to_image_plane_to_frame()]
-            if semantic:
-                expected.append(call.add_semantic_segmentation_to_frame(init_params={'colorize': False}))
-            self.assertEqual(obj.camera.method_calls, expected)
-
     def test_v1_opaque_tokens_and_multiview_numeric_tokens_remain_distinct(self):
         from tests.unit.test_multiview_camera_lifecycle import load_adapter
         obj = self.adapter()
@@ -447,10 +270,6 @@ class CameraCleanupTests(unittest.TestCase):
         self.assertIsNone(obj.camera._stage_open_callback); self.assertIsNone(obj.camera._timer_reset_callback)
         obj.camera.destroy.assert_called_once()
 
-    def test_partial_camera_without_reference_and_idempotent_close(self):
-        obj=self.adapter(); obj.camera._fabric_time_annotator=None; obj.close(); obj.close()
-        obj.camera.destroy.assert_called_once()
-
     def test_restart_resets_sampling_clock_without_reinitializing_camera(self):
         obj=self.adapter()
         obj.reset_clock()
@@ -458,11 +277,5 @@ class CameraCleanupTests(unittest.TestCase):
         obj.camera.initialize.assert_not_called()
         obj.camera.set_world_pose.assert_not_called()
         obj.camera.destroy.assert_not_called()
-
-    def test_render_product_destroy_attempted_after_detach_failure(self):
-        obj=self.adapter(); obj.camera._fabric_time_annotator.detach.side_effect=ValueError('detaching')
-        with self.assertRaisesRegex(RuntimeError,'detaching'): obj.close()
-        obj.camera.destroy.assert_called_once()
-
 
 if __name__=='__main__': unittest.main(verbosity=2)

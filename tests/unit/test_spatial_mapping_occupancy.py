@@ -105,6 +105,19 @@ class OccupancyTests(unittest.TestCase):
         self.assertEqual(self.map.query(self.a).state,State.FREE)
         self.assertEqual(snapshot.timestamp,100.)
 
+    def test_two_hits_reverse_saturated_free_without_changing_neighbor(self):
+        for tick in range(12):
+            self.map.integrate([[0, 0, 0], [1, 0, 0]], [], timestamp=self.now)
+            self.now += .1
+        neighbor = self.map.query(self.b)
+        self.assertEqual(self.map.query(self.a).state, State.FREE)
+        for expected in (State.UNKNOWN, State.OCCUPIED):
+            self.map.integrate([], [[0, 0, 0]], timestamp=self.now)
+            self.assertEqual(self.map.query(self.a).state, expected)
+            self.now += .1
+        self.assertEqual(self.map.query(self.b).last_observed, neighbor.last_observed)
+        self.assertEqual(self.map.query(self.b).probability, neighbor.probability)
+
 
 if __name__ == '__main__':
     unittest.main()

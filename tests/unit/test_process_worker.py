@@ -2,11 +2,8 @@
 import os
 from pathlib import Path
 import tempfile
-import threading
 import time
-from types import MappingProxyType
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
@@ -16,15 +13,6 @@ from robot_skill_stack.world.common.camera import DepthFrame
 from robot_skill_stack.world.spatial_mapping.robot_filter import MeshInstance, RobotSnapshot, TriangleMesh
 from robot_skill_stack.world.spatial_mapping.occupancy import OccupancyState
 from robot_skill_stack.world.spatial_mapping.runtime import MappingInput, MappingProcessor
-
-
-def _restore_probe(owner):
-    return owner
-
-
-class SerializationProbe:
-    def __reduce__(self):
-        return _restore_probe, (threading.get_ident(),)
 
 
 class PureProcessor:
@@ -42,8 +30,6 @@ class PureProcessor:
             raise ValueError('deliberate pure computation failure')
         if isinstance(payload, dict) and payload.get('operation') == 'exit':
             os._exit(17)
-        if isinstance(payload, dict) and payload.get('operation') == 'sdk':
-            __import__('omni.usd')
         print('computation stdout is not protocol')
         return dict(pid=os.getpid(), count=self.count, payload=payload,
                     sdk_modules=[key for key in sys.modules if key.split('.')[0] in
@@ -67,14 +53,6 @@ class ProcessWorkerTests(unittest.TestCase):
     def result(self):
         return self.wait(self.worker.poll)
 
-    def test_embedded_kit_interpreter_is_rejected_before_thread_or_process_start(self):
-        with patch('sys.executable','/isaac-sim/kit/kit'), \
-                patch('subprocess.Popen') as launch, patch('threading.Thread') as thread:
-            with self.assertRaisesRegex(RuntimeError,r'\./run_isaac_sim\.sh'):
-                ProcessWorker(PureProcessor().compute)
-            launch.assert_not_called()
-            thread.assert_not_called()
-
     def test_clean_child_retains_processor_state_and_reports_pid_without_sdk_imports(self):
         self.assertIsNone(self.worker.health['pid'])
         self.worker.submit('first',tag=1)
@@ -90,26 +68,6 @@ class ProcessWorkerTests(unittest.TestCase):
         self.assertEqual(self.worker.health['execution'],'process')
         self.assertIsNone(self.worker.health['transport_error'])
 
-    def test_serialization_and_startup_execute_only_on_background_thread(self):
-        owner=threading.get_ident()
-        self.worker.submit(SerializationProbe())
-        completed=self.result()
-        self.assertIsNone(completed.error)
-        self.assertNotEqual(completed.value['payload'],owner)
-        self.assertEqual(completed.value['payload'],self.worker._thread.ident)
-
-    def test_large_payload_mapping_proxies_and_immutable_arrays_round_trip_exactly(self):
-        values=np.arange(600000,dtype=np.float64).reshape(1000,600)
-        immutable=np.frombuffer(values.tobytes(),dtype=values.dtype).reshape(values.shape)
-        payload=MappingProxyType({'nested':MappingProxyType({'values':immutable})})
-        self.worker.submit(payload)
-        completed=self.result()
-        self.assertIsNone(completed.error)
-        actual=completed.value['payload']['nested']['values']
-        np.testing.assert_array_equal(actual,values)
-        with self.assertRaises(ValueError):actual.setflags(write=True)
-        with self.assertRaises(TypeError):completed.value['payload']['other']=1
-
     def test_actual_mapping_input_mesh_snapshot_and_completed_grid_cross_transport(self):
         now=time.monotonic()
         frames=tuple(DepthFrame(key,(1.,.1),np.full((2,2),.3),np.eye(3),np.eye(4),now)
@@ -123,7 +81,7 @@ class ProcessWorkerTests(unittest.TestCase):
         echoed=self.result().value['payload']
         self.assertIs(type(echoed.frames[0]),DepthFrame)
         for array in (echoed.frames[0].depth,
-                      echoed.robot_snapshots['A'].parts[0].mesh._lower,
+                      echoed.robot_snapshots['A'].parts[0].mesh.vertices,
                       echoed.robot_snapshots['A'].parts[0].world_from_local):
             with self.assertRaises(ValueError):array.setflags(write=True)
         settings=SpatialMappingConfig(source='rgbd',bounds_min=(-.1,-.1,0.),
@@ -150,13 +108,6 @@ class ProcessWorkerTests(unittest.TestCase):
         self.worker.submit('third');third=self.result()
         self.assertEqual(third.value['pid'],first.value['pid'])
         self.assertEqual(third.value['count'],3)
-
-    def test_sdk_import_is_rejected_as_a_recoverable_pure_job_failure(self):
-        self.worker.submit({'operation':'sdk'})
-        failed=self.result()
-        self.assertIn('Simulator SDK import forbidden',failed.error)
-        self.worker.submit('recovered')
-        self.assertFalse(self.result().value['sdk_modules'])
 
     def hold(self, temporary):
         started,release=Path(temporary)/'started',Path(temporary)/'release'

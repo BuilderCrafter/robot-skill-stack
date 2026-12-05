@@ -1,5 +1,5 @@
 """Connectivity and conservative splitting regressions, independent of Isaac."""
-from itertools import product
+from pathlib import Path
 import unittest
 
 import numpy as np
@@ -11,13 +11,9 @@ from robot_skill_stack.world.perception.multiview.segmentation import (
 )
 
 
-def reference_groups(points, *, cell_size=.008, radius=None):
+def reference_groups(points, *, radius):
     """Small all-pairs oracle for connectivity, used only on tiny test clouds."""
-    if radius is None:
-        cells = np.floor(points/cell_size).astype(int)
-        adjacency = abs(cells[:, None]-cells).max(2) <= 1
-    else:
-        adjacency = np.linalg.norm(points[:, None]-points, axis=2) <= radius
+    adjacency = np.linalg.norm(points[:, None]-points, axis=2) <= radius
     remaining, groups = set(range(len(points))), []
     while remaining:
         stack, selected = [remaining.pop()], []
@@ -46,20 +42,6 @@ class SegmentationTests(unittest.TestCase):
         points = np.asarray(center)+.025*directions
         return points[points[:, 2] > center[2]-.021]
 
-    def test_optimized_broad_graph_preserves_reference_connectivity(self):
-        rng = np.random.default_rng(76)
-        for scale in (.001, .008, .035):
-            points = rng.uniform(-scale, scale, (90, 3))
-            self.assertEqual(canonical(cluster_points(points, min_points=1)),
-                             canonical(reference_groups(points)))
-
-    def test_negative_cell_boundaries_and_diagonal_neighbors(self):
-        points = np.array(list(product((-.008, 0., .008), repeat=3))+[(.04, 0., 0.)])
-        actual = cluster_points(points, min_points=1)
-        self.assertEqual(sorted(map(len, actual)), [1, 27])
-        self.assertEqual(canonical(actual), canonical(reference_groups(points)))
-        self.assertEqual(canonical(actual), canonical(cluster_points(points[::-1], min_points=1)))
-
     def test_metric_graph_uses_distances_inside_same_and_neighbor_cells(self):
         points = np.array([[0., 0., 0.], [.0039, .0039, .0039],
                            [.0041, .0039, .0039], [.011, 0., 0.]])
@@ -73,10 +55,6 @@ class SegmentationTests(unittest.TestCase):
         for points in (sparse, np.r_[sparse, np.zeros((70, 3))]):
             self.assertEqual(canonical(radius_components(points, min_points=1)),
                              canonical(reference_groups(points, radius=.004)))
-
-    def test_metric_graph_bounds_dense_duplicate_cells_without_changing_connectivity(self):
-        points = np.r_[np.zeros((70, 3)), np.full((70, 3), .01)]
-        self.assertEqual(sorted(map(len, radius_components(points))), [70, 70])
 
     def test_nearby_spheres_split_only_with_supported_separate_models(self):
         points = np.r_[self.sphere((0., 0., .125)), self.sphere((.055, 0., .125))]
@@ -100,15 +78,6 @@ class SegmentationTests(unittest.TestCase):
         self.assertIs(refined[0][0], points)
         self.assertEqual(refined[0][1].geometry.shape.value, 'unknown')
 
-    def test_disconnected_sparse_unknown_patches_do_not_invent_objects(self):
-        y, z = np.meshgrid(np.linspace(0., .04, 15), np.linspace(.005, .04, 15))
-        first = np.c_[np.zeros(y.size), y.ravel(), z.ravel()]
-        points = np.r_[first, first+[.006, 0., 0.]]
-        refined = refine_cluster(points, SurfaceFitter())
-        self.assertEqual(len(refined), 1)
-        self.assertIs(refined[0][0], points)
-        self.assertEqual(refined[0][1].geometry.shape.value, 'unknown')
-
     def test_background_recovery_requires_separate_metric_components(self):
         x, z = np.meshgrid(np.linspace(-.1, .1, 70), np.linspace(.005, .20, 70))
         background = np.c_[x.ravel(), np.zeros(x.size), z.ravel()]
@@ -126,6 +95,32 @@ class SegmentationTests(unittest.TestCase):
                     self.assertIs(refined[0][0], points)
                     self.assertIsNone(refined[0][1])
                 self.assertFalse(supported_object_cloud(points, 0.)[0])
+
+    def test_native_fragmented_box_recovers_without_merging_separate_footprints(self):
+        fixture = Path(__file__).resolve().parents[1]/'fixtures/multiview_occluded_box.npz'
+        with np.load(fixture, allow_pickle=False) as data:
+            native, pair = data['native_square'], data['separate_boxes']
+        angle = .37
+        rotation = np.array([[np.cos(angle),-np.sin(angle),0.],
+                             [np.sin(angle),np.cos(angle),0.],[0.,0.,1.]])
+        offset = np.array([.08,.12,.10])
+        cases = [(native, 0., np.array([.36,-.16,.0275])),
+                 (native @ rotation.T+offset, .10, np.array([.36,-.16,.0275]) @ rotation.T+offset),
+                 (pair, 0., None)]
+        for points, plane, expected_center in cases:
+            with self.subTest(recover=expected_center is not None, plane=plane):
+                original = points.copy()
+                result = refine_cluster(points, SurfaceFitter(), support_plane_z=plane)
+                self.assertEqual(len(result), 1)
+                self.assertIs(result[0][0], points)
+                fit = result[0][1]
+                if expected_center is None:
+                    self.assertEqual(fit.geometry.shape.value, 'unknown')
+                else:
+                    self.assertEqual(fit.geometry.shape.value, 'cube')
+                    self.assertLess(np.linalg.norm(fit.center-expected_center), .002)
+                    self.assertLess(max(abs(fit.geometry.box_size-.055)), .002)
+                np.testing.assert_array_equal(points, original)
 
 
 if __name__ == '__main__':

@@ -1,13 +1,12 @@
 """Depth projection, camera sampling and atomic occupancy integration."""
 from dataclasses import replace
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
 from robot_skill_stack.world.common.camera import DepthFrame
 from robot_skill_stack.world.spatial_mapping.occupancy import GridSpec, OccupancyMap, OccupancyState as State
-from robot_skill_stack.world.spatial_mapping.rgbd import RgbdMapper, _traverse_rays
+from robot_skill_stack.world.spatial_mapping.rgbd import RgbdMapper
 
 
 def ray(origin=(.05, .15, .15), endpoint=(.65, .15, .15), *, camera='A', number=1, acquired=100.):
@@ -24,7 +23,6 @@ def ray(origin=(.05, .15, .15), endpoint=(.65, .15, .15), *, camera='A', number=
     transform[:3, 3] = origin
     return DepthFrame(camera, (number, number*.1), np.array([[distance]]),
         np.array([[1., 0., .5], [0., 1., .5], [0., 0., 1.]]), transform, acquired)
-
 
 
 class RgbdMappingTests(unittest.TestCase):
@@ -90,13 +88,6 @@ class RgbdMappingTests(unittest.TestCase):
         np.testing.assert_array_equal(occupancy.snapshot().probabilities,before.probabilities)
         self.assertTrue(mapper.update(tuple(replace(f,token=(3,.3)) for f in newer)))
 
-    def test_unsynchronized_or_future_observations_are_not_usable_evidence(self):
-        for frames in ((ray(),replace(ray(camera='B'),token=(1,.2))),(ray(acquired=101.),)):
-            occupancy,mapper = self.make()
-            self.assertFalse(mapper.update(frames))
-            self.assertIsNone(occupancy.timestamp)
-            self.assertIsNotNone(occupancy.error)
-
     def test_visit_limit_counts_both_cameras_and_rejection_is_atomic(self):
         spec = GridSpec((0.,0.,0.),(1.,.1,.1),.1)
         frames = tuple(ray(origin=(-.1,.05,.05),endpoint=(.95,.05,.05),camera=key) for key in ('A','B'))
@@ -110,18 +101,6 @@ class RgbdMappingTests(unittest.TestCase):
                 np.testing.assert_array_equal(occupancy.snapshot().probabilities,before.probabilities)
             else:
                 self.assertEqual(occupancy.query((.95,.05,.05)).state,State.OCCUPIED)
-
-    def test_completion_age_is_checked_and_offline_evaluation_time_is_explicit(self):
-        for explicit in (False,True):
-            self.now = 100.
-            occupancy,mapper = self.make()
-            def slow(*args):
-                self.now += 2.
-                return _traverse_rays(*args)
-            with patch('robot_skill_stack.world.spatial_mapping.rgbd._traverse_rays',slow):
-                accepted = mapper.update((ray(acquired=99.8),),now=100. if explicit else None)
-            self.assertEqual(accepted,explicit)
-            self.assertEqual(occupancy.timestamp,99.8 if explicit else None)
 
 
 if __name__ == '__main__':

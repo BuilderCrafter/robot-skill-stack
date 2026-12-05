@@ -10,11 +10,10 @@ Isaac Sim 5.1.0-rc.19, Python 3.11, NumPy 1.26.4 and py_trees 2.6.0. Do not add
 ./run_isaac_python.sh scripts/run_all_regressions.py --unit-only
 ```
 
-This runs architecture/syntax checking, discovered production unit tests and eight
-standalone ordinary manipulation/perception/runtime checks. Plain Python 3.11/3.12
-with `requirements.txt` is also supported for these SDK-free checks. Independent
-physical-reference unit tests additionally use SciPy when available; the native
-acceptance path uses the existing Isaac scientific environment. Production adds
+This runs the architecture and syntax checks, followed by unittest discovery
+under `tests/unit/`. Plain Python 3.11/3.12 with `requirements.txt` supports these
+SDK-free checks. The independent physical-reference tests also use SciPy when
+available. Native acceptance uses the existing Isaac scientific environment. Production adds
 no dependency. Tests requiring native SDK construction belong to native groups.
 
 Coverage includes direct/backend delegation, skills and held state, BT/runtime
@@ -29,7 +28,7 @@ automatically running the full suite:
 
 ```bash
 python -m unittest tests.unit.test_multiview_provider \
-  tests.unit.test_multiview_observability tests.unit.test_multiview_segmentation_readiness
+  tests.unit.test_multiview_observability tests.unit.test_multiview_segmentation
 python tests/multiview/occluded_box_replay.py \
   --data outputs/multiview-performance-ab-20261122/input.json \
   --result outputs/NEW-replay/world-model.json

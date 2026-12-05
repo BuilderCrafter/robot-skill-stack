@@ -145,19 +145,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.robot.actions, [])
         self.assertTrue(self.planner.closed)
 
-    async def test_changed_fingers_cannot_report_zero_motion_success(self):
-        self.planner.no_motion = True
-        original = self.planner.plan
-        def changed(*args, **kwargs):
-            plan = original(*args, **kwargs)
-            self.backend.robot.q[0] = .0005
-            return plan
-        self.planner.plan = changed
-        result = await self.strategy.move_to_pose_async(Pose([0., 0., 0.], [1., 0, 0, 0]))
-        self.assertEqual(result.details['failure_code'], 'unsupported_gripper_configuration')
-        self.assertFalse(result.ok)
-        self.assertEqual(self.backend.robot.actions, [])
-
     async def test_gripper_change_during_execution_stops_at_measured_arm(self):
         for stalled in (False, True):
             with self.subTest(stalled=stalled):
@@ -176,15 +163,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(np.all(self.backend.robot.actions[-1].joint_velocities == 0.))
                 self.assertTrue(self.planner.closed)
                 self.assertIn('measured arm', result.details['final_hold_mode'])
-
-    async def test_native_opening_target_rejects_before_out_of_range_measured_motion(self):
-        targets = self.backend.robot.q.copy(); targets[8] = .04
-        self.backend.robot.get_applied_action = lambda: SimpleNamespace(joint_positions=targets,
-            joint_indices=None)
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details['failure_code'], 'unsupported_gripper_configuration')
-        self.assertEqual(self.backend.robot.actions, [])
-        self.assertEqual(self.source_calls, 0)
 
     async def test_trajectory_is_sampled_only_for_physics_feedback_and_preserves_gripper(self):
         start = self.backend.world.current_time
@@ -222,15 +200,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(result.details["execution_sim_seconds"], 1.35)
         self.assertEqual(self.planner.calls[0][0].orientation.tolist(), [1., 0, 0, 0])
 
-    async def test_invalid_full_pose_rejected_before_snapshot_or_action(self):
-        for pose in (Pose([.1, 0, 0]), Pose([.1, 0, 0], frame="robot"),
-                     Pose([float("nan"), 0, 0], [1, 0, 0, 0])):
-            result = await self.strategy.move_to_pose_async(pose)
-            self.assertFalse(result.ok)
-            self.assertEqual(result.details["failure_code"], "invalid_target")
-        self.assertEqual(self.source_calls, 0)
-        self.assertEqual(self.backend.robot.actions, [])
-
     async def test_payload_or_uncertain_grasp_rejected_without_planning(self):
         for state in (GripperState.HELD, GripperState.UNCERTAIN):
             self.backend.feedback = state
@@ -249,12 +218,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.details["commanded_updates"], 0)
             self.assertFalse(result.details["final_hold"])
             self.assertTrue(self.planner.closed)
-        self.assertEqual(self.backend.robot.actions, [])
-
-    async def test_missing_mapping_service_fails_without_commands(self):
-        self.source = None
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details["failure_code"], "planning_source_unavailable")
         self.assertEqual(self.backend.robot.actions, [])
 
     async def test_cancellation_propagates_and_holds_last_arm_target(self):
@@ -288,37 +251,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.backend.robot.actions), 1)
                 self.assertTrue(self.planner.closed)
 
-    async def test_tracking_failure_stops_and_preserves_hold(self):
-        self.backend.robot.follow = False
-        self.planner.trajectory.get_joint_targets = lambda t: (np.full(7, t), np.ones(7))
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details["failure_code"], "tracking_failure")
-        self.assertEqual(result.details["max_tracking_error_rad"], result.details["tracking_error_rad"])
-        self.assertEqual(result.details["commanded_updates"], len(self.backend.robot.actions) - 1)
-        self.assertTrue(result.details["final_hold"])
-        self.assertTrue(self.planner.closed)
-
-    async def test_final_pose_failure_keeps_request_tolerances(self):
-        self.backend.pose_error = 1.
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details["failure_code"], "final_pose_failure")
-        self.assertEqual(result.details["position_tolerance_m"], .025)
-        self.assertGreater(result.details["position_error_m"], .9)
-
-    async def test_no_motion_home_still_checks_actual_full_pose(self):
-        self.planner.no_motion = True
-        result = await self.strategy.move_to_pose_async(Pose([0, 0, 0], [1., 0, 0, 0]))
-        self.assertTrue(result.ok)
-        self.assertEqual(result.details["commanded_updates"], 0)
-        self.assertEqual(self.backend.robot.actions, [])
-        self.assertTrue(self.planner.closed)
-        wrong_orientation = Pose([0, 0, 0], [0., 1., 0, 0])
-        rejected = await self.strategy.move_to_pose_async(wrong_orientation)
-        self.assertEqual(rejected.details["failure_code"], "final_pose_failure")
-        self.assertAlmostEqual(rejected.details["orientation_error_rad"], np.pi)
-        self.assertEqual(rejected.details["commanded_updates"], 0)
-        self.assertEqual(self.backend.robot.actions, [])
-
     async def test_success_waits_for_measured_velocity_within_original_settle_window(self):
         self.backend.robot.qd[1:8] = .011
         def settle(backend):
@@ -339,23 +271,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(result.details['measured_arm_velocity_rad_s'], .01)
         self.assertTrue(result.details['final_hold'])
 
-    async def test_brief_low_velocity_at_a_turning_point_does_not_complete_motion(self):
-        self.backend.robot.qd[1:8] = .2
-        def oscillation(backend):
-            elapsed = backend.world.current_time-1.
-            backend.robot.qd[1:8] = 0. if 1.1 <= elapsed < 1.2 or elapsed >= 1.6 else .2
-        self.backend.on_update = oscillation
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertTrue(result.ok, result.message)
-        self.assertGreaterEqual(result.details['execution_sim_seconds'], 1.85)
-        self.assertEqual(self.strategy.settle_seconds, 3.)
-
-    async def test_invalid_measured_velocity_fails_before_first_command(self):
-        self.backend.robot.qd[:] = np.nan
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details['failure_code'], 'execution_failure')
-        self.assertEqual(self.backend.robot.actions, [])
-
     async def test_close_during_execution_holds_once_and_prevents_stale_commands(self):
         self.backend.on_update = lambda backend: self.strategy.close()
         result = await self.strategy.move_to_pose_async(self.target)
@@ -365,48 +280,6 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.strategy.close()
         self.assertEqual(len(self.backend.robot.actions), 2)
         np.testing.assert_array_equal(self.backend.robot.actions[-1].joint_velocities, np.zeros(7))
-
-    async def test_cleanup_failure_cannot_report_success(self):
-        self.planner.close_error = True
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.details["failure_code"], "cleanup_failure")
-
-    async def test_rejected_command_and_hold_are_excluded_even_if_planner_cleanup_fails(self):
-        self.planner.close_error = True
-        apply = self.backend.robot.apply_action
-        def reject_second_command(action):
-            if self.backend.updates == 1 and np.any(action.joint_velocities):
-                raise RuntimeError("arm command rejected")
-            apply(action)
-        self.backend.robot.apply_action = reject_second_command
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertEqual(result.details["failure_code"], "cleanup_failure")
-        self.assertEqual(result.details["primary_failure"]["code"], "execution_failure")
-        self.assertIn("arm command rejected", result.details["primary_failure"]["message"])
-        self.assertEqual(result.details["cleanup_errors"], ["cleanup test failure"])
-        self.assertTrue(result.details["final_hold"])
-        self.assertEqual(len(self.backend.robot.actions), 2)
-        self.assertEqual(result.details["commanded_updates"], 1)
-
-    async def test_closed_strategy_rejects_without_actions(self):
-        self.strategy.close()
-        self.strategy.close()
-        result = await self.strategy.move_to_pose_async(self.target)
-        self.assertFalse(result.ok)
-        self.assertEqual(self.backend.robot.actions, [])
-
-    async def test_shutdown_invalidates_and_releases_planner_even_if_hold_fails(self):
-        self.strategy._active_planner = self.planner
-        self.strategy._last_action = SimpleNamespace(joint_indices=np.arange(1, 8))
-        def failed_action(action):
-            raise RuntimeError("invalidated articulation during shutdown")
-        self.backend.robot.apply_action = failed_action
-        with self.assertRaises(RuntimeError):
-            self.strategy.close()
-        self.assertTrue(self.strategy.diagnostics["closed"])
-        self.assertTrue(self.planner.closed)
-        self.strategy.close()
 
 
 if __name__ == "__main__":

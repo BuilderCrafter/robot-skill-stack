@@ -11,18 +11,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / 'run_isaac_python.sh'
-UNIT_SCRIPTS = (
-    'test_async_runtime', 'test_grasp_planning', 'test_perception', 'test_placement',
-    'test_primitive_perception', 'test_reactive_pick',
-)
 
 
 def cases(group, run_dir, artifacts):
     if group in ('all', 'unit'):
         yield 'architecture', [sys.executable, str(ROOT/'scripts/check_architecture.py')], None
         yield 'unit_discovery', [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests/unit', '-t', '.'], None
-        for name in UNIT_SCRIPTS:
-            yield name, [sys.executable, '-m', f'tests.unit.{name}'], None
     for selected, folder in (('isaac', 'isaac'), ('regression', 'regression'),
                              ('multiview', 'multiview'), ('spatial_mapping', 'spatial_mapping')):
         if group not in ('all', selected):
