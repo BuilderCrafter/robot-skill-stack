@@ -1,102 +1,44 @@
 # Architecture
 
-The production composition is:
+The Franka stack has three data paths. A command uses the selected backend, semantic observations
+describe objects a skill can act on, and spatial mapping supplies the obstacles for a global
+move.
 
 ```text
-GUI / Behavior Trees
-  → RobotRuntime → registered skills → ManipulationBackend → MotionStrategy
-Semantic observations → WorldModelUpdater → WorldModel → skills / GUI
-GT or RGB-D observations → MappingService → MappingReadView with obstacle boxes → GlobalRrtStrategy
+GUI / behavior tree → RobotRuntime → skill → Franka backend → direct RMPflow or Lula RRT
+Camera / USD source → observation batch → WorldModelUpdater → WorldModel → skills and GUI
+Camera / USD geometry → MappingService → MappingReadView → obstacle boxes → Lula RRT
 ```
 
-`common`, `runtime`, `world`, `manipulation` and `orchestration`
-remain SDK-free. Isaac adapters assemble the existing contracts in
-`integrations/isaac/bootstrap.py`; the GUI invokes that same asynchronous builder.
-There is no plugin framework or alternate motion executor.
+## Where to start
 
-`world/perception/` exposes `PerceptionConfig`, `MultiViewConfig` and
-`build_perception_provider(kind, source, *, scene, settings=None)`.
-`world.provider` selects `perception` (V1) or `multi_view`; each algorithm lives
-independently under `perception/v1/` or `perception/multiview/`. Shared camera and
-geometric operations live in `world/common/`. `SceneConfig` and TOML loading stay
-in the Isaac integration and reuse the canonical perception configuration types.
-Isaac initializes cameras, waits the existing 60 updates, then passes the camera
-or rig to the semantic builder. Ground truth keeps its separate Isaac constructor.
+| Responsibility | Entry point | Inputs and outputs |
+|---|---|---|
+| Compose a scene | [Isaac bootstrap](../robot_skill_stack/integrations/isaac/bootstrap.py), `await build_runtime(profile_path)` | Validates the TOML and stage prims, constructs the robot, providers, backend and skills, then starts observation callbacks. Returns an `IsaacRuntimeBundle`. |
+| Execute a command | [RobotRuntime](../robot_skill_stack/runtime/runtime.py), `execute_async` | Resolves a registered skill and admits one operation at a time. GUI controls and [behavior trees](../robot_skill_stack/orchestration/behavior_trees) call the same skills. |
+| Build a detector | [Perception factory](../robot_skill_stack/world/perception/factory.py), `build_perception_provider` | Builds V1 from one camera, or multiview from a rig. Isaac supplies the camera adapters and constructs the separate ground-truth provider. |
+| Maintain semantic state | [World model package](../robot_skill_stack/world/model) | The updater applies fresh observations. The model stores identities, geometry, visibility, attachment and placement hints. |
+| Publish occupancy | [Spatial mapping package](../robot_skill_stack/world/spatial_mapping), `MappingService` | Accepts numerical mapping inputs and publishes fixed-time occupancy views, with obstacle products when global planning is selected. |
+| Own simulator resources | [ObservationRuntime](../robot_skill_stack/integrations/isaac/observation_runtime.py) | Coordinates Kit updates, physics callbacks, camera sharing, worker publication and timeline changes. |
 
-Use `world.spatial_mapping` for `SpatialMappingConfig`, the direct `MappingService`
-constructor, mapping inputs/read views, occupancy queries and obstacle packets.
-Use `world.model` for `WorldModel`, `WorldModelUpdater`, observations, contexts,
-entities and primitive geometry contracts. External composition uses these public
-exports; implementation modules import their dependencies from defining modules.
-`SceneConfig` reuses the canonical mapping configuration. Isaac keeps its existing
-5 Hz semantic default; worker scheduling and publication rules are unchanged.
+The SDK-free modules under `world`, `manipulation`, `runtime` and `orchestration` contain the
+numerical algorithms and skill logic. Isaac adapters own USD, cameras, articulation handles and Lula
+calls. Shared depth frames, projection and geometry utilities live in
+[world/common](../robot_skill_stack/world/common).
 
-## Commands and manipulation
+## Acquisition and lifetime
 
-RobotRuntime admits one asynchronous command. Cancellation propagates through
-skills and backend ownership. Direct RMPflow is the default strategy and retains
-Pick, Place, Home, grasp/loss checks, held-state policy, release and recovery.
-Franka-specific joint mapping lives in the Isaac motion adapter; generic route
-validation accepts explicit named joints.
+Ground-truth semantics publish at startup and on physics callbacks. Camera semantics and mapping run
+on Kit updates. When both use the same camera, the frame pool can supply the same immutable exposure
+to both consumers. Each consumer admits its own batch. The render timestamp identifies the exposure
+in simulation time, and the original monotonic acquisition time determines freshness.
 
-Static global motion uses `GlobalRrtStrategy` and `LulaGlobalPlanner`, with ordinary
-Lula IK, one pinned mapping publication, joint/route/spline validation, tracking
-checks, terminal settling and final hold. The strategy and planner share one
-certified Franka collision model per request. Ground-truth global motion uses
-the occupied cuboids from the configured mapping workspace. Planner resources
-close in the existing cleanup path.
-The optional reactive obstacle strategy and registry are retired. Direct RMPflow
-continues to use its ordinary controller.
+Numerical perception and mapping jobs run in bounded worker processes with one active job and a
+replaceable pending job. Semantic association and WorldModel updates run on the owner thread.
+Context revisions protect held and recently placed identities when work completes late. Mapping
+publishes its own generation and revision independently of semantic IDs.
 
-## Acquisition and workers
-
-`ObservationRuntime` owns the observation callbacks for every source. Ground truth
-publishes once at startup and then on physics steps, using simulation time for
-a configured rate. Camera semantics and spatial mapping use Kit updates and
-monotonic deadlines. `WorldModelUpdater` applies observations and expires stale
-objects. Closing the runtime releases the callbacks and workers before closing
-the semantic provider and its cameras. A `SharedFramePool` shares original exposures between semantic perception and
-mapping. SDK-free processors run in bounded persistent child interpreters through
-`ProcessWorker`: one running job and one replaceable pending job. Immutable arrays
-and explicit generation/revision barriers prevent mutable aliasing or publication
-of invalidated results. No worker owns SDK handles.
-
-Semantic association and WorldModel mutation remain on the owner thread. Held
-identity, hints and observation-context revisions invalidate obsolete association
-results. Spatial Mapping publishes separate occupancy; it does not replace the
-semantic WorldModel or automatically make UNKNOWN space FREE.
-
-RGB-D mapping prepares synchronized robot exclusion from actual robot poses and
-cooked geometry. Projection, FREE/OCCUPIED evidence, bounded occupied-cuboid
-extraction and optional measured-box qualification run in the existing mapping
-worker. No standalone synchronous mapping factory or second mapping pipeline is
-used by the GUI/runtime.
-
-## RGB-D global planning
-
-RGB-D global planning requires enabled mapping with automatic robot filtering.
-Reconstructed mode waits cooperatively, within the existing
-five-second admission deadline, for the first new accepted publication. It then
-captures once with the original strict one-second freshness check. It does not
-search for a favorably qualified exposure or retry a rejected source.
-
-The immutable frozen world retains generation, revision, original timestamps,
-calibration, occupied evidence and uncertainty. The occupied representation uses
-selected cell cuboids. Reconstructed mode adds qualified measured boxes and
-subsumes original cuboids only with the existing all-eight-corner proof. Protected
-floor evidence and the 64-camera-proxy limit remain. Lula registers the selected
-boxes directly, together with a fixed horizontal floor at world Z = 0.
-Invalid, stale, contradictory or unqualified sources fail explicitly, with no
-GT/direct fallback. See [motion planning](motion_planning.md).
-
-## Lifecycle
-
-Bootstrap initializes the selected source, backend, workers and shared cameras,
-then registers the completed bundle. Partial startup closes constructed resources.
-Stop/Play invalidates generations and refreshes synchronized robot information;
-late completions cannot revive old data. Shutdown removes subscriptions/callbacks,
-closes mapping/semantic workers and releases motion resources. Reinitialization
-uses distinct owners. GUI controls delegate to these existing lifecycle paths.
-
-Run `scripts/check_architecture.py` and the [retained regressions](validation.md)
-when changing composition, source publication or lifecycle handling.
+Stop invalidates pending camera and mapping work. Play requires new exposures and, for robot
+filtering, fresh body poses. Closing the bundle releases motion resources, subscriptions, workers
+and owned cameras. Startup failures clean up partially constructed resources. See
+[perception](perception.md) and [mapping](spatial_mapping.md) for what each publication guarantees.

@@ -1,104 +1,60 @@
 # Validation
 
-Use the unchanged launchers and existing Isaac Sim installation. University target:
-Isaac Sim 5.1.0-rc.19, Python 3.11, NumPy 1.26.4 and py_trees 2.6.0. Do not add
-`--no-ros-env`, change SDK files or increase the camera/mapping budgets.
+Run commands from the repository root. The [regression runner](../scripts/run_all_regressions.py)
+starts each native scenario in a fresh headless Isaac process, one at a time. With no group
+selection it runs the architecture check, unit discovery and all seven native cases. See
+[workstation setup](../README.md) for the launcher and dependencies.
 
-## Offline checks
+## Commands
 
 ```bash
+# Architecture boundaries and Python syntax only
+python3 scripts/check_architecture.py
+
+# Architecture, syntax and the complete SDK-free unit suite
 ./run_isaac_python.sh scripts/run_all_regressions.py --unit-only
-```
 
-This runs the architecture and syntax checks, followed by unittest discovery
-under `tests/unit/`. Plain Python 3.11/3.12 with `requirements.txt` supports these
-SDK-free checks. The independent physical-reference tests also use SciPy when
-available. Native acceptance uses the existing Isaac scientific environment. Production adds
-no dependency. Tests requiring native SDK construction belong to native groups.
-
-Coverage includes direct/backend delegation, skills and held state, BT/runtime
-ownership, Franka solver initialization, global Lula registration, joint routes,
-finite floor coverage and the enhanced collision model,
-frozen RGB-D assembly and admission, source timestamps and FREE evidence,
-reconstruction, self-filtering, occupancy/obstacle extraction, process-worker
-immutability/isolation, observation lifecycle and GUI/bootstrap behavior.
-
-## Native acceptance
-
-Run a group through the existing launcher. Each scenario gets a fresh headless
-Isaac process. The default runs the offline checks and all seven native cases
-sequentially.
-
-```bash
+# Native groups, with logs and measured results retained
 ./run_isaac_python.sh scripts/run_all_regressions.py --group perception --artifacts-dir outputs/perception
 ./run_isaac_python.sh scripts/run_all_regressions.py --group manipulation --artifacts-dir outputs/manipulation
 ./run_isaac_python.sh scripts/run_all_regressions.py --group spatial_mapping --artifacts-dir outputs/mapping
 ./run_isaac_python.sh scripts/run_all_regressions.py --group global --artifacts-dir outputs/global
 ```
 
-| Group | What the scenarios measure |
-|---|---|
-| `perception` | V1 cube geometry and identity after displacement. Two-camera multiview geometry, stable tracks and continuous fresh visibility at rest and during an arm approach. |
-| `manipulation` | Two distinct perceived cubes, physical lifts, held Home, occupied-target refusal before commands, recovery, release, placement accuracy and final Home. |
-| `spatial_mapping` | Fresh GT and RGB-D occupancy with multiview semantics, shared camera exposures, measured robot returns, filter failure and recovery, Stop/Play, reinitialization and shutdown. |
-| `global` | GT and reconstructed RGB-D obstacle detours, plus open-workspace GT motion. All three use the independent physical veto. |
+The unit group can also run under host Python 3.11 or 3.12 with the
+[pinned dependencies](../requirements.txt). Install SciPy in the host environment to exercise the
+independent physical-reference tests that require it. Each retained run writes a fresh subdirectory
+under its artifacts directory. The runner requires a successful child exit and a passing native JSON
+result with measurements. Check the group exit status and `summary.json` even when Kit exits
+normally.
 
-With `--artifacts-dir`, each invocation retains its own logs, result JSON and
-summary in a new subdirectory. A native pass requires a clean child exit and a
-passing result with measurements. Multiview can recover accurate geometry on a
-publication and still fail when an object disappears between publications.
-The [original multiview measurements](multiview-native-validation.md) record
-that live limitation.
+## Seven native cases and latest evidence
 
-Global acceptance copies only frozen fixture data and the necessary independent
-numeric/cooked-geometry reference helpers. It does not import research scripts.
-Each selected plan uses normal production source capture and IK. Actual PhysX
-cooked geometry, independent URDF FK, original route/spline sampling, query budgets
-and numerical allowances can veto execution before any arm command. Physical
-references are confined to the evaluator. Both detour cases require a meaningful
-detour and an obstructed straight control between the same endpoints. The RGB-D
-case also checks the camera timestamps and proxy budget, records the original
-occupied boxes, then closes the source and verifies that the next request issues
-no arm commands.
+The test consolidation at
+[`25e5943`](https://github.com/BuilderCrafter/robot-skill-stack/commit/25e594353aa299094eb8c0cc3f76264629022fd4)
+passed architecture and syntax checks and all 316 SDK-free tests. Five native cases ran against the
+cleaned implementation. The last two rows give the earlier measurements used at that checkpoint.
 
-## Acceptance evidence
+| Group / case | Status at consolidation | What was measured |
+|---|---|---|
+| Perception / V1 playground | **Passed** | Cube center and dimension errors were 1.44 and 1.85 mm. After displacement the original ID was reacquired within 1.71 mm. |
+| Perception / live multiview | **Failed twice** | Both cameras supported four accurate static objects. On the final run age reached 1.167 s, and the large sphere was missing on 58 of 586 arm-motion samples. The group returned exit 1. |
+| Manipulation / two cubes | **Passed** | Physical lifts were 92.34 and 91.85 mm. An occupied Place issued zero backend commands and preserved the held ID. Both cubes completed held Home, valid Place and final Home, with placement errors of 18.09 and 10.94 mm. |
+| Spatial mapping / sources and lifecycle | **Passed** | GT and RGB-D published 28,296 and 512 occupied voxels. All 33 robot-only hits from the matched exposures were absent from the published map. Filter failure, recovery, Stop/Play, reinitialization and closure were exercised. PhysX logged invalidated-view messages during the transition. |
+| Global / GT obstacle detour | **Passed** | The independent veto rejected the straight control. The executed detour ended 0.88 mm from target with zero reported contacts over 109 observed physics steps. |
+| Global / RGB-D reconstructed detour | **Earlier pass, not rerun** | The mapped route passed and the straight control was vetoed. Endpoint error was 1.29 mm with zero reported contacts over 137 observed physics steps. |
+| Global / GT open workspace | **Earlier pass, not rerun** | Endpoint error was 1.01 mm with zero reported contacts over 87 observed physics steps. |
 
-Inspect result JSON, not only process exit status or SDK startup. Require:
-actual movement, target position/orientation results, sampled physics coverage,
-contacts/proximity and saturation status, planner ownership/closure, source
-identity/age/qualification, immutable publication and final shutdown. Capture
-failures and safe refusals separately from successful motion. Stop/Play and
-cancellation must invalidate late work and leave no stale controller ownership.
-GUI unit tests use the real extension callbacks with a test UI; native runtime
-construction exercises the same bootstrap. The final workstation GUI display
-still needs its normal operator review.
+For global acceptance, the planner selects its ordinary mapping publication and IK solution. A
+test-only evaluator uses independent forward kinematics, PhysX cooked robot geometry, and physical
+scene colliders including the actual floor. It can veto the selected route or trajectory before arm
+commands. For detours it also evaluates the straight control between the same endpoints. The test
+records movement, endpoint accuracy, contacts, sampling coverage and resource closure. These
+observations cover the sampled runs. [Global harness](../tests/isaac/test_global_planning.py) ·
+[Physical evaluator](../tests/support/global_physical.py)
 
-The native reconstructed RGB-D detour registered 24 mapped boxes. The sampled
-physical veto admitted the route and rejected its straight control. The arm
-reached the goal within 1.29 mm with zero reported contacts over 137 observed
-physics steps. Source age at selection was 0.601 s.
-
-The first GT runs rejected both movements because voxelization of the authored
-floor produced a duplicate cuboid reaching 10 mm above Z = 0. GT acquisition
-for global planning now skips the exact prims `/World/GroundPlane/CollisionMesh`
-and `/World/GroundPlane/CollisionPlane` before rasterization. Comparison with
-the original publications showed that only this cuboid disappeared. Both detour
-fixture boxes retained their centers, dimensions and orientations.
-
-| GT native repeat | Mapped boxes | Endpoint error | Observed physics steps | Reported contacts |
-|---|---:|---:|---:|---:|
-| Obstacle detour | 2 | 0.88 mm | 109 | 0 |
-| Open workspace | 0 | 1.01 mm | 87 | 0 |
-
-Both movements passed fixed-base preflight against the Lula floor, passed the
-independent physical veto and reached the goal. The evaluator identified the
-actual USD collision plane as the closest surface to the mounted base in both
-runs. For the detour it rejected the straight control at the fixture post.
-
-Sampled clearance and contact counts describe only the observed run. RGB-D
-freshness and reconstruction limits still apply. See [integration results](integration-rgbd-global-rrt.md).
-
-The retired multiview A/B and replay scripts, control diagnostics and benchmark
-drivers are available at [the pre-cleanup revision](https://github.com/BuilderCrafter/robot-skill-stack/tree/85af2ec686fdad73e6dc3492c0c0f3781c7d0fea).
-Historical replays also need the original captures recorded in the
-[fixed-input study](multiview-performance-ab.md).
+On the validation VM the consolidation receipts are under `outputs/native-phase2-WHutHg/`. Earlier
+RGB-D and open-workspace receipts are `outputs/mapped-global-phase2-e4Gtnr/rgbd.json` and
+`outputs/gt-floor-fix-9oLYK8/open.json`. These are local artifacts. Continuous live multiview
+visibility, complete multiview manipulation and final workstation GUI operation remain open
+validation items. [Earlier published results](history.md)

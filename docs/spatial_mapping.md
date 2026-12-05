@@ -1,121 +1,60 @@
-# Spatial Mapping
+# Spatial mapping
 
-Spatial Mapping is optional occupancy mapping, independent of the semantic
-WorldModel. Bootstrap creates it through the observation runtime when
-`[spatial_mapping].enabled = true`. The supported runtime has no standalone
-synchronous mapping session.
+Spatial mapping estimates which parts of a bounded world-space grid are occupied, free or unknown.
+It runs independently of semantic perception. The global planner gets all environmental obstacle
+boxes from this service. Lula also registers the fixed physical floor at world Z = 0.
+[MappingService and read views](../robot_skill_stack/world/spatial_mapping/runtime.py)
 
-## Sources and ownership
+## How a voxel gets its state
 
-RGB-D frames retain their original calibration, render token and monotonic
-acquisition time. The token's timestamp is simulation time: robot poses must
-match that exposure, while source freshness uses acquisition time. A shared
-frame pool reuses camera buffers when semantic perception and mapping overlap.
-SDK acquisition and publication stay on the Isaac owner thread.
+| Source | Observation and update | Meaning of free space |
+|---|---|---|
+| Ground truth | Isaac traverses active USD geometry, excluding the robot, configured subtrees and noncolliding guides. Cubes, spheres and cylinders retain their affine shape. Other Gprims use conservative world-axis bounds. The worker rasterizes these into a replacement grid. | Cells outside the rasterized geometry in the configured grid are free for that publication. |
+| RGB-D | The worker samples calibrated depth rays across the configured cameras. Traversed cells receive miss evidence and valid surface endpoints receive hit evidence. Votes are deduplicated per update, with hits taking priority in a shared cell. | Only observed ray paths provide free evidence. Occlusion, sparse sampling and the shared ray budget leave much of the grid unknown. |
 
-The robot adapter caches the configured robot's visible, unsubdivided triangle
-meshes and their mesh-to-body transforms at initialization. Changes to the robot
-model require runtime reinitialization. After each physics step the adapter
-records rigid-body poses in a bounded history. A camera exposure requires a pose
-within the configured time tolerance. A failed PhysX binding or pose read blocks
-publication. Preparation preserves USD stage units and static mesh scaling.
-The numerical worker performs intersections and depth masking.
+In **GT global planning** the acquisition skips exactly `/World/GroundPlane/CollisionMesh` and
+`/World/GroundPlane/CollisionPlane` before rasterization. These two support-only prims duplicate the
+planner floor. Other low geometry and mapping-only workloads retain their ordinary treatment.
+[GT acquisition](../robot_skill_stack/integrations/isaac/spatial_mapping/ground_truth.py)
 
-GT mapping prepares active USD geometry and excludes the configured robot subtree,
-additional excluded prim paths and noncolliding guides. Invisible geometry remains
-included. Cubes, spheres and cylinders retain their affine shapes. Other Gprims
-use conservative world AABBs.
-This source is separate from RGB-D evidence and semantic object identities.
+RGB-D accumulates clamped log odds. A query returns `OCCUPIED`, `FREE` or `UNKNOWN` inside the grid,
+and `OUT_OF_BOUNDS` outside it. Unobserved cells, inconclusive evidence and expired cells are
+unknown. Each cell has its own last-observed time. The nominal evidence lifetime is 5 s, whereas a
+global RGB-D publication must itself be under 1 s old in the supplied profile. Reading a snapshot
+renews neither clock. [Occupancy](../robot_skill_stack/world/spatial_mapping/occupancy.py) ·
+[RGB-D ray integration](../robot_skill_stack/world/spatial_mapping/rgbd.py)
 
-The existing ProcessWorker owns mutable computation: ray integration or GT
-replacement, robot filtering, obstacle extraction and optional reconstruction.
-Each completion groups occupancy and its optional geometry for one input
-generation. Acquisition and process transport own independent numeric buffers;
-published occupancy arrays are read-only and can outlive their worker or service.
+## Robot self-filtering
 
-## Configuration and limits
+At initialization the Isaac adapter caches the Franka's visible triangle meshes, scale and
+mesh-to-body transforms. Reinitialize after editing the robot geometry. During simulation it records
+rigid-body poses after physics steps. For each camera it matches a pose to the **simulation time of
+that exposure** within the configured tolerance. The worker intersects selected camera rays with the
+robot meshes at those poses and removes depth returns consistent with the robot. Missing pose
+evidence can invalidate mapping while semantic observations continue.
+[Isaac pose and mesh acquisition](../robot_skill_stack/integrations/isaac/spatial_mapping/robot_filter.py)
+· [Numerical filter](../robot_skill_stack/world/spatial_mapping/robot_filter.py)
 
-```toml
-[spatial_mapping]
-enabled = true
-source = "rgbd"
-automatic_robot_filter = true
-update_hz = 2.0
-voxel_size = 0.01
-max_rays = 1024
-stride = 8
-max_frame_age = 1.0
-stale_after = 1.0
-evidence_ttl = 5.0
-```
+## From occupancy to obstacle boxes
 
-Supply scene-appropriate bounds in the full TOML. Omitted RGB-D camera paths
-inherit selected semantic cameras; GT semantics require explicit mapping camera
-paths. The nominal global fixture uses two 640×480 cameras, 5 Hz semantics and
-a shared 1,024-ray mapping budget. Default application profiles use direct motion.
+1. For global motion the worker selects supported, unexpired occupied cells. Repeated
+   high-confidence RGB-D hits can retain isolated cells. It merges contiguous runs into axis-aligned
+   cuboids without filling unknown or free gaps. Larger hazards take priority over floor cells when
+   the budget is tight. The budget can omit observed detail.
+2. Both sources publish the same `ObstacleBox` type. Its fields specify an ID, world center and
+   dimensions in meters, WXYZ orientation and an expiration time. For a merged occupied box, the
+   oldest contributing cell sets the deadline. The enclosing `MappingReadView` carries the
+   timestamp, generation, revision and any original camera records.
+   [Extraction and data types](../robot_skill_stack/world/spatial_mapping/obstacles.py)
+3. Experimental RGB-D reconstruction uses dense depth from the same exposures to fit static
+   yaw-aligned boxes. Each of the six bounds needs surface or calibrated boundary evidence. Missing
+   bounds, robot-connected candidates and contradictory free rays can reject the result. Combining
+   geometry keeps every selected floor cuboid. It removes another selected cuboid only when all
+   eight corners fit inside a qualified box. The combined set must fit within 64 boxes.
+   [Six-face qualification](../robot_skill_stack/world/spatial_mapping/box_geometry.py) ·
+   [Combination rule](../robot_skill_stack/world/spatial_mapping/reconstruction.py)
 
-Configuration checks source choices, prim paths and positive sampling/time
-limits. Grid allocation is capped by `max_voxels`; RGB-D integration enforces
-shared ray and voxel-visit budgets, and GT rasterization caps candidate cells.
-Sampled depths contribute only when finite and positive. Source age is checked
-before and after computation and again when a result is published or selected.
-These checks do not provide general validation of arbitrary array layouts,
-robot models or USD configurations. Numerical code trusts internally prepared
-data for the fixed scene. Keep the declared experimental budgets unchanged.
-
-FREE, OCCUPIED, UNKNOWN and OUT_OF_BOUNDS remain distinct. Occupancy accumulates
-log-odds evidence with one vote per cell per update; occupied hits override
-same-update misses. Expiry is derived from each cell's last observation time.
-Queries expose expired evidence as UNKNOWN without changing its history. A new
-measurement discards an expired prior. Evidence TTL and source freshness are
-separate: reading or serializing a result never renews its timestamp.
-
-## Read views and global planning
-
-`bundle.spatial_mapping.snapshot()` returns a `MappingReadView` evaluated at one
-fixed time. Its sparse queries age the selected occupancy without mutating it.
-Global planning selects this view with its acquisition timestamp, generation,
-revision and any camera records. The plan retains it throughout execution.
-
-For global motion, the same worker prepares bounded occupied cuboids for either
-source. Ground truth permits an accepted empty workspace. Sparse support retains
-original occupied cells. Repeated RGB-D evidence can retain confident isolated hits. Packing fills no FREE or
-UNKNOWN gaps, although the proxy budget can omit occupied detail. An
-`ObstaclePacket` contains selected boxes and support height; its enclosing
-completion supplies publication identity. Each occupied box expires with its oldest
-cell. Inferred boxes use the original publication timestamp plus the evidence TTL.
-
-Reconstructed mode qualifies measured yaw boxes in the same completion. Observed
-cuboids remain unless all eight corners lie inside inferred geometry. Floor
-cuboids are retained and combined camera geometry is limited to 64 proxies.
-Missing six-face evidence and contradictory measured FREE rays refuse inference.
-No GT obstacle geometry or fixture identity enters reconstruction. Lula registers
-the physical floor at world Z = 0 independently of the mapping source.
-
-The RGB-D global source requires automatic robot filtering. Selection enforces
-current generation, healthy fresh occupancy and nonempty, unexpired cuboids
-within budget. The nominal freshness limits are one
-second. Reconstructed requests admit the first new accepted publication and
-refuse source changes or failures instead of searching later exposures. Floor/base
-collisions still refuse planning. Occupied mode remains available without hidden
-volume inference. See [motion planning](motion_planning.md).
-
-## Lifecycle and validation
-
-`ObservationRuntime` owns the mapping service, robot filter, frame pool and
-Kit/timeline subscriptions. The pool borrows cameras. On shutdown the runtime
-closes additional mapping cameras directly, then closes the semantic provider
-through `WorldModelUpdater.close()`. The provider releases its own cameras. Stop/Play
-resets camera admission, robot pose history and worker publication barriers;
-Play rebinds a replaced PhysX view and requires fresh observations. Source or
-worker failures invalidate pending results. Close releases owned resources and
-prevents late publication; retained read views keep their original data and time.
-
-Use focused offline tests for the changed boundary. Planned native checks and
-their existing launch commands are described in [validation](validation.md).
-Inspect original timestamps, generation, motion/contact results and cleanup.
-Nominal partial RGB-D detours have executed, but freshness, hidden-surface,
-floor/base and proxy-budget limits remain; persistent-session requests can refuse.
-Sampled checks are not a continuous-safety certificate. Historical large
-experiments remain on the preserved
-[development branch](https://github.com/BuilderCrafter/robot-skill-stack/tree/feature/rgbd-rrt-autonomous).
+The preserved union covers the **selected** occupied cells. It cannot cover unseen surfaces,
+geometry outside the grid or cells that extraction omitted. Even a measured floor return can
+intersect the conservative base enclosure and cause a refusal.
+[Planning admission](motion_planning.md) · [Configuration and budgets](configuration.md)

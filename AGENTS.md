@@ -23,7 +23,6 @@ RGB-D perception, occupancy mapping, robot filtering, direct RMPflow and Lula RR
 Direct motion is the default. Global planning uses obstacle boxes from enabled
 spatial mapping for both ground truth and RGB-D. Reconstructed RGB-D planning
 remains experimental and opt-in.
-The optional reactive avoidance strategy is retired.
 
 For global planning, the physical floor is static and horizontal at world Z = 0
 beneath the mounted robot. Every global request uses the project-owned Franka
@@ -40,10 +39,9 @@ model. Rigid-body poses are sampled after each physics step.
 
 ## Simplicity and scope
 
-Follow [the refactoring guidelines](docs/refactoring-guidelines.md). Each module
-requires a separate user-authorized task. Branch setup and these documents do not
-authorize a module refactor. Finish the authorized module, commit for review and
-stop before starting another.
+For a module cleanup, read its code and actual callers first. Each module requires
+a separate user-authorized task. Keep changes scoped, run proportionate checks,
+commit for review and stop before starting another module.
 
 When simplifying, actually remove code: dead functionality, compatibility layers,
 low-value wrappers, duplicate representations, excess state and obsolete tracing.
@@ -62,6 +60,9 @@ and practical NumPy types. Some dynamic typing is fine. Avoid collections of
 layers. Strict Pyright compliance is not a cleanup goal. Optional development
 tooling can be considered in a later task; do not import the unsuccessful
 cleanup's checker configuration, dependencies or typing infrastructure.
+
+Choose names that explain the algorithm. Document coordinate conventions, units
+and non-obvious decisions where they matter.
 
 Remove diagnostics and their tests when they no longer help explain an active
 experiment, failure or result. An old test asserting a field is not a reason to
