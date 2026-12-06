@@ -34,8 +34,9 @@ automatic manipulation. After interruption, inspect the held state before retryi
 calculate the tool target. Once the held ID and semantic source are valid, Place reads one fresh
 mapping publication. It checks every voxel intersecting the held object's axis-aligned target box
 plus 5 mm clearance, in one batch. Any occupied cell or any part outside the map refuses the
-request before motion or release. FREE and UNKNOWN are both permitted. A successful query means
-no known occupancy conflict. Rotated rectangular payloads retain the approximation from their
+request before motion or release. A block can therefore rule out a destination even if it has no
+semantic track. FREE and UNKNOWN are both permitted. A successful query means no known occupancy
+conflict. Rotated rectangular payloads retain the approximation from their
 estimated world-axis dimensions.
 
 For floor contact, set the requested center Z to half the estimated object height. The requested

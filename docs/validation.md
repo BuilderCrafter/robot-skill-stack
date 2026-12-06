@@ -47,8 +47,7 @@ in that particular volume and the harness intercepted a motion call. A fixed cal
 found six occupied cells above the contact layer over the whole block. The retained test targets a
 measured part of its top surface at world XY (0.755, −0.070) m. UNKNOWN cells can leave gaps even
 on visible geometry. On an earlier run at this surface, the blocked request was refused correctly
-but stable Place could not reacquire the released ID at retreat. Together with the final second-Pick
-failure, this leaves repeated V1 manipulation with mandatory RGB-D mapping open on this VM.
+but stable Place could not reacquire the released ID at retreat.
 
 A separate control ran the same two-cube scenario with authored **semantic identities** and the
 same robot-filtered **RGB-D occupancy**. Both Picks, stable placements and final Homes passed.
@@ -64,6 +63,44 @@ global cases are in `native/run-yqjsz7xc/`. The initial blocked-target and reacq
 are in `native/run-8ve3lcdj/` and `native/run-mjusn8l9/`. The fixture measurement is in
 `fixture-diagnosis.json`.
 
+### V1 freshness with concurrent mapping on Brev
+
+On 6 December 2026 the pre-feature revision (`9f59b5c`) and the feature (`6005915`) ran the same two-cube
+playground with a stationary arm. Each condition had one 18-second wall-clock window after warm-up.
+V1 accepted 90 distinct camera batches at 5 Hz in every window and published 43. RGB-D mapping
+shared the camera's original exposures and used the robot filter.
+
+| Revision and mapping source | V1 compute p50 | Semantic publication rate | Kit update rate |
+|---|---:|---:|---:|
+| Pre-feature, mapping disabled | 402 ms | 2.39 Hz | 59.3 Hz |
+| Pre-feature, GT | 398 ms | 2.39 Hz | 57.3 Hz |
+| Pre-feature, RGB-D | 402 ms | 2.39 Hz | 55.2 Hz |
+| Feature, GT | 401 ms | 2.39 Hz | 57.3 Hz |
+| Feature, RGB-D | 402 ms | 2.39 Hz | 55.8 Hz |
+
+Semantic age crossed one second in all five windows, including the pre-feature run with mapping
+disabled. V1 computation was the largest measured cost and took roughly twice the 200 ms
+acquisition period. In the feature RGB-D run,
+median pending wait was 78 ms, transport took 11 ms and Kit collected the result 11 ms later.
+Mapping preparation on the Kit thread took 1.1 ms. Concurrent RGB-D mapping modestly reduced the
+Kit rate without a measurable reduction in stationary semantic throughput. Isaac set
+`OPENBLAS_NUM_THREADS=12` for the worker processes despite the launcher requesting one thread.
+The experiment did not isolate the effect of this setting. [Stationary comparison figure](assets/occupancy-placement/stationary.png)
+
+In the matched manipulation runs, pre-feature V1 completed both cubes with mapping disabled and
+with RGB-D mapping. Feature V1 completed both Picks. The second cube was released and the arm
+retreated successfully, with the cube **11.12 mm** from its target (25 mm physical tolerance).
+Stable Place failed semantic verification. The last publication showed both original IDs and was
+already 645 ms old on arrival. Verification ran 455 ms later, when the observation was **1.100 s**
+old and both tracks had lost visibility. The workers continued returning results. The traces
+showed no worker exceptions, timestamp mismatches or feature-specific tracking regression.
+[Second-cube checkpoint ages](assets/occupancy-placement/manipulation.png) · [Measurements, revisions and source hashes](assets/occupancy-placement/measurements.json)
+
+These single matched runs support merging with the Brev throughput limitation documented.
+They do not estimate a repeated-run success rate. **Repeated native V1 Pick/Home/Place validation
+with robot-filtered RGB-D mapping remains outstanding on the university workstation.** Raw traces,
+profiles and temporary instrumentation are retained locally under `outputs/semantic-freshness-1mSvuR/`.
+
 ## Final integrated run, 5 December 2026
 
 Tested commit `cb20c19a634f2b6c324f2b6c324f2f3e1683b99024fcfaf6` on
@@ -74,7 +111,7 @@ native cases passed. Live multiview failed its continuous freshness and visibili
 The run used a clean Git export, the existing Isaac Sim 5.1.0-rc.19 container, Python 3.11.13,
 repository-local NumPy 1.26.4 and py_trees 2.6.0, and SciPy 1.15.3. The headless Ubuntu 24.04.2 VM had
 a 2.20 GHz Intel Xeon (6 cores / 12 logical CPUs), 47 GiB of RAM and an NVIDIA L4 with
-23,034 MiB of GPU memory (driver 580.178.04). OpenBLAS, OMP and MKL each used a one-thread environment setting.
+23,034 MiB of GPU memory (driver 580.178.04). The launcher requested one thread each for OpenBLAS, OMP and MKL.
 The seven native cases ran sequentially, once each, using their existing acceptance criteria.
 
 ```bash

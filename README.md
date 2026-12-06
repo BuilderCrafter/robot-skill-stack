@@ -37,11 +37,12 @@ ready runtime to a different profile.
 ## Validation
 
 Architecture, syntax and all **320 SDK-free tests passed** for occupancy-based placement. Native
-mapping and all three global motions passed. V1 completed one measured pick, blocked-target
-refusal and placement, then lost semantic freshness during the second Pick. Both placements passed
-with ground-truth object identities and the same RGB-D mapping. The earlier integrated suite also
-found a live multiview freshness limit. Final university workstation validation and GUI polish
-remain outstanding. [Measured results and limitations](docs/validation.md)
+mapping and all three global motions passed. An obstacle outside the semantic workspace blocked
+Place before the robot moved. Repeated V1 manipulation on Brev can exceed the one-second semantic
+freshness limit. Matched runs also crossed that limit with mapping disabled on the pre-feature
+revision. Both placements passed with ground-truth object identities and RGB-D mapping. Repeated
+native manipulation on the university workstation, live multiview validation and GUI polish remain
+outstanding. [Measured results and limitations](docs/validation.md)
 
 Run the SDK-free checks with host Python 3.11 or 3.12 and the pinned dependencies. Include SciPy for
 the independent physical-reference tests. On the workstation, the same `--unit-only` command works

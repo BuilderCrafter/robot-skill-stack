@@ -24,7 +24,9 @@ runtime's profile.
 | `[spatial_mapping]` | Always initialized. `source` selects `"ground_truth"` (default when omitted) or `"rgbd"`. `bounds_min`, `bounds_max`, `voxel_size` and the sampling budgets define coverage. The default mapping rate is 2 Hz. |
 | `[motion]` | `strategy` selects `"direct"` (default) or `"global"`. Global defaults to `rrt_seed = 123456` and `rrt_max_iterations = 10000`. |
 
-The shipped camera demos use robot-filtered RGB-D mapping and inherit their semantic camera paths.
+When migrating an older profile, remove the retired `enabled` key from `[spatial_mapping]`.
+Omitting the entire section selects the default GT map. The shipped camera demos explicitly select
+robot-filtered RGB-D mapping and inherit their semantic camera paths.
 For semantic GT, set `[world].provider = "ground_truth"` in a copy of the playground profile.
 Either select ground-truth mapping too, or supply explicit mapping camera paths for RGB-D.
 For a one-camera multiview trial, copy the multiview profile and keep one existing path in `[multi_view].camera_prim_paths`. A singleton still runs the multiview algorithm and

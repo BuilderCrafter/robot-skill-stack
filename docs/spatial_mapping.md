@@ -1,9 +1,10 @@
 # Spatial mapping
 
 Spatial mapping estimates which parts of a bounded world-space grid are occupied, free or unknown.
-Every runtime starts the service independently of semantic perception. Place queries occupancy
-directly. The global planner gets all environmental obstacle
-boxes from this service. Lula also registers the fixed physical floor at world Z = 0.
+Every runtime starts the service. When perception and mapping share a camera, both can read the
+same immutable exposure with its original timestamp. Each consumer independently admits inputs
+and publishes results. Place queries occupancy directly. The global planner gets all environmental
+obstacle boxes from this service. Lula also registers the fixed physical floor at world Z = 0.
 [MappingService and read views](../robot_skill_stack/world/spatial_mapping/runtime.py)
 
 ## How a voxel gets its state
