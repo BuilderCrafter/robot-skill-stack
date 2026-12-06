@@ -23,7 +23,7 @@ class MotionCompositionTests(unittest.TestCase):
         async def run():
             with bootstrap_fixture() as (bootstrap,env):
                 config=bootstrap.load_scene_config('profile.toml')
-                config=replace(config,spatial_mapping=replace(config.spatial_mapping,enabled=True,source='rgbd',camera_prim_paths=('/CameraA','/CameraB'),automatic_robot_filter=True),
+                config=replace(config,spatial_mapping=replace(config.spatial_mapping,source='rgbd',camera_prim_paths=('/CameraA','/CameraB'),automatic_robot_filter=True),
                     motion=MotionConfig(strategy='global'))
                 service=NS(close=Mock())
                 # Source acquisition itself is already tested by the existing
@@ -50,7 +50,7 @@ class MotionCompositionTests(unittest.TestCase):
             with bootstrap_fixture() as (bootstrap, env):
                 from robot_skill_stack.runtime.process_worker import ProcessWorker
                 config = bootstrap.load_scene_config('profile.toml')
-                mapping = replace(config.spatial_mapping, enabled=True, source='ground_truth', max_obstacles=32, excluded_prim_paths=('/Camera',))
+                mapping = replace(config.spatial_mapping, source='ground_truth', max_obstacles=32, excluded_prim_paths=('/Camera',))
                 world = bootstrap.World()
                 updater = Mock()
                 for name in ('direct', 'global'):
@@ -97,7 +97,7 @@ class MotionCompositionTests(unittest.TestCase):
             with bootstrap_fixture() as (bootstrap, env):
                 config = bootstrap.load_scene_config('profile.toml')
                 config = replace(config,
-                    spatial_mapping=replace(config.spatial_mapping, enabled=True, source='rgbd',
+                    spatial_mapping=replace(config.spatial_mapping, source='rgbd',
                         automatic_robot_filter=True, camera_prim_paths=('/World/PerceptionCamera',)),
                     motion=MotionConfig(strategy='global'))
                 view = object()
@@ -121,6 +121,7 @@ class MotionCompositionTests(unittest.TestCase):
                      patch.object(bootstrap.ObservationRuntime, '_prepare_sources', prepare):
                     bundle = await bootstrap.build_runtime('profile.toml')
                 service.snapshot.assert_not_called()
+                self.assertIs(captured[0], bundle.runtime.registry.get('place').placement_planner.mapping_source_provider)
                 self.assertIs(captured[0](), bundle.spatial_mapping)
                 self.assertIs(captured[0]().health, service.health)
                 self.assertIs(captured[0]().snapshot(), view)

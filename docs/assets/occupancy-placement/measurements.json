@@ -1,0 +1,323 @@
+{
+  "revisions": {
+    "pre-feature": "9f59b5cfb193c749f79f08574dbd7589bbba4dc8",
+    "feature": "600591510330c410168117a21b1995d48b3ced18",
+    "placement_implementation": "06cd37985ea644d8f86ee147e9a6242f36de65ff"
+  },
+  "experiment": {
+    "host": "Brev, Intel Xeon 2.20 GHz, 6 cores / 12 logical CPUs, NVIDIA L4",
+    "isaac": "5.1.0-rc.19",
+    "numpy": "1.26.4",
+    "scene": "scenes/playground.usd",
+    "profile_base": "config/scenes/playground.toml",
+    "fixture": "Two 50 mm cubes and a block outside the V1 semantic workspace; one native process per run.",
+    "semantics": "V1",
+    "camera": "/World/PerceptionCamera",
+    "semantic_requested_hz": 5,
+    "mapping_requested_hz_when_enabled": 2,
+    "observation_age_limit_s": 1,
+    "stationary_window": "18 wall seconds after warm-up, one run per condition",
+    "motion_window": "One native two-cube scenario per condition A, C and E. Each revision used its existing placement policy.",
+    "age_at_checkpoint": "Wall time of the second-cube checkpoint minus the original acquisition time of the last accepted semantic batch.",
+    "openblas_threads_requested": 1,
+    "openblas_threads_observed_in_workers": 12,
+    "local_freshness_inputs": "outputs/semantic-freshness-1mSvuR",
+    "local_acceptance_inputs": "outputs/occupancy-placement"
+  },
+  "stationary": {
+    "A": {
+      "revision": "pre-feature",
+      "mapping": "disabled",
+      "profile_sha256": "387c019674ba753cb6fe53a69a94d39c2e5aeaafe9814cb7d96755eef9e73480",
+      "trace_sha256": "4405a95d2c4b0a7a0947840f43fdad46b34e24a8068a0efed5a20d7e9b0715bc",
+      "window_s": 18.007304,
+      "accepted_batches": 90,
+      "published": 43,
+      "v1_compute_p50_ms": 402.423,
+      "v1_compute_p95_ms": 421.835,
+      "queue_p50_ms": 94.375,
+      "transport_p50_ms": 10.84,
+      "kit_delivery_p50_ms": 9.11,
+      "publication_hz": 2.38792,
+      "kit_hz": 59.253734,
+      "semantic_stale_s": 0.283418,
+      "max_sampled_age_ms": 1055.594
+    },
+    "B": {
+      "revision": "pre-feature",
+      "mapping": "ground_truth",
+      "profile_sha256": "fd2fa0e22f23ad74a15bfe3d03f823a25d4b84c9cc09a3400a5194fabaf25bb2",
+      "trace_sha256": "5c9cd9912b046b91f8dc672b2ed2fcc2a772a3002bd48f901f0c976caa00e2f5",
+      "window_s": 18.007801,
+      "accepted_batches": 90,
+      "published": 43,
+      "v1_compute_p50_ms": 397.608,
+      "v1_compute_p95_ms": 418.87,
+      "queue_p50_ms": 78.472,
+      "transport_p50_ms": 11.958,
+      "kit_delivery_p50_ms": 11.672,
+      "publication_hz": 2.387854,
+      "kit_hz": 57.308495,
+      "semantic_stale_s": 0.200728,
+      "max_sampled_age_ms": 1014.567
+    },
+    "C": {
+      "revision": "pre-feature",
+      "mapping": "robot-filtered RGB-D",
+      "profile_sha256": "507f75d831b2f03fa6ac8277637440a47dc1d07519471e916ae6da622a3a5d92",
+      "trace_sha256": "69acbe8eaabbb671e4882c6f3332979d926588e610252250c1c7412ff721a5e7",
+      "window_s": 18.00469,
+      "accepted_batches": 90,
+      "published": 43,
+      "v1_compute_p50_ms": 402.288,
+      "v1_compute_p95_ms": 429.65,
+      "queue_p50_ms": 83.575,
+      "transport_p50_ms": 12.289,
+      "kit_delivery_p50_ms": 10.057,
+      "publication_hz": 2.388267,
+      "kit_hz": 55.207839,
+      "semantic_stale_s": 0.307795,
+      "max_sampled_age_ms": 1037.018
+    },
+    "D": {
+      "revision": "feature",
+      "mapping": "ground_truth",
+      "profile_sha256": "ab4de5ae0f384384da357588b2870a6cf7da352473c99f022e00077a590bfa40",
+      "trace_sha256": "abae490e6ed6afa9fef9ea844cf8ac2f1bc8037d15d84d8fc9acf93316bd3a87",
+      "window_s": 18.01982,
+      "accepted_batches": 90,
+      "published": 43,
+      "v1_compute_p50_ms": 401.471,
+      "v1_compute_p95_ms": 430.007,
+      "queue_p50_ms": 92.821,
+      "transport_p50_ms": 12.003,
+      "kit_delivery_p50_ms": 10.786,
+      "publication_hz": 2.386261,
+      "kit_hz": 57.325768,
+      "semantic_stale_s": 0.363179,
+      "max_sampled_age_ms": 1055.033
+    },
+    "E": {
+      "revision": "feature",
+      "mapping": "robot-filtered RGB-D",
+      "profile_sha256": "aad026b793ed09b23a6d13986c760d455a55f71e157138e385da97fd17e928e2",
+      "trace_sha256": "03e0fd4494a6d7f10ac38e09be2fc341a4979313c24348a30ef275474ae0cc09",
+      "window_s": 18.006871,
+      "accepted_batches": 90,
+      "published": 43,
+      "v1_compute_p50_ms": 401.847,
+      "v1_compute_p95_ms": 423.728,
+      "queue_p50_ms": 77.664,
+      "transport_p50_ms": 11.324,
+      "kit_delivery_p50_ms": 11.37,
+      "publication_hz": 2.387977,
+      "kit_hz": 55.812029,
+      "semantic_stale_s": 0.429565,
+      "max_sampled_age_ms": 1056.623
+    }
+  },
+  "second_cube_motion": {
+    "A": {
+      "result": "PASS",
+      "checkpoint_age_s": {
+        "pregrasp": 0.673531,
+        "descent": 0.914108,
+        "lift": 0.596,
+        "held_home": 0.637511,
+        "place_verification": 0.953574
+      },
+      "source_stale_s": 5.668081,
+      "source_context_rejections": 16,
+      "worker_errors": 0,
+      "timestamp_mismatches": 0,
+      "max_sampled_age_ms": 1932.833,
+      "outcome": {
+        "pick": "Picked 'object_1'.",
+        "lift_mm": 91.84622764587402,
+        "place": "Placed 'object_1'.",
+        "placement_error_mm": 10.936251540143493
+      },
+      "trace_sha256": "4d458036efae9890944970f2eb78c99774fedc93c075ebaa44ecd735505c9499",
+      "receipt_sha256": "882a45bc5944ec8416d24df0b772279284c6f1881b092b192ad19d63da82d038"
+    },
+    "C": {
+      "result": "PASS",
+      "checkpoint_age_s": {
+        "pregrasp": 0.693255,
+        "descent": 0.871355,
+        "lift": 0.794799,
+        "held_home": 0.570441,
+        "place_verification": 0.709322
+      },
+      "source_stale_s": 6.930837,
+      "source_context_rejections": 19,
+      "worker_errors": 0,
+      "timestamp_mismatches": 0,
+      "max_sampled_age_ms": 2422.494,
+      "outcome": {
+        "pick": "Picked 'object_1'.",
+        "lift_mm": 91.84622764587402,
+        "place": "Placed 'object_1'.",
+        "placement_error_mm": 10.936251540143493
+      },
+      "trace_sha256": "c7ce1b6996fb90fb63c327f1eb9ce6a0999387cf68d25e1a3af0a82bfa17970c",
+      "receipt_sha256": "882a45bc5944ec8416d24df0b772279284c6f1881b092b192ad19d63da82d038"
+    },
+    "E": {
+      "result": "FAIL",
+      "checkpoint_age_s": {
+        "pregrasp": 0.638548,
+        "descent": 0.985902,
+        "lift": 0.529894,
+        "held_home": 0.681819,
+        "place_verification": 1.100325
+      },
+      "source_stale_s": 5.654977,
+      "source_context_rejections": 15,
+      "worker_errors": 0,
+      "timestamp_mismatches": 0,
+      "max_sampled_age_ms": 2068.662,
+      "outcome": {
+        "pick": "Picked 'object_1'.",
+        "lift_mm": 91.84736013412476,
+        "place": "Could not reacquire object after placement.",
+        "release_confirmed": true,
+        "retreat_ok": true,
+        "verified": false,
+        "physical_error_at_retreat_mm": 11.124000400209955
+      },
+      "trace_sha256": "6b80cca5174cbd2c947f26ddc1f4d10fffe2a3fea9199fc84ddec8b7f30157ba",
+      "receipt_sha256": "d43625a88d6b36a5eb28ad33f5803d90da97b95fe008987771a0841ae86cd3ad",
+      "last_publication": {
+        "age_at_publication_s": 0.64502,
+        "time_until_check_s": 0.455305,
+        "visible_at_publication": [
+          "object_1",
+          "object_2"
+        ],
+        "visible_at_check": []
+      }
+    }
+  },
+  "acceptance": {
+    "v1": {
+      "receipt": "final/run-7lzrbu01/two_cubes.json",
+      "sha256": "cf4b695214f6ca6d11040bdc9635d8ae4497460fd110c43575a0c0023f47bb82",
+      "result": "FAIL",
+      "mapping": "rgbd",
+      "blocked_request": {
+        "code": "target_occupied",
+        "held_id": "object_2",
+        "backend_commands": 0,
+        "target_m": [
+          0.755,
+          -0.07,
+          0.025580327026546
+        ],
+        "visible_ids": [
+          "object_1"
+        ],
+        "free": 6,
+        "occupied": 3,
+        "unknown": 201,
+        "queried_voxels": 210
+      },
+      "objects": [
+        {
+          "id": "object_2",
+          "pick": "Picked 'object_2'.",
+          "lift_mm": 92.33640879392624,
+          "place": "Placed 'object_2'.",
+          "placement_error_mm": 17.31598200136533
+        },
+        {
+          "id": "object_1",
+          "pick": "Observation source stopped providing fresh state during Pick.",
+          "lift_mm": -4.284083843231201e-05
+        }
+      ]
+    },
+    "ground_truth_semantics": {
+      "receipt": "semantic-control.json",
+      "sha256": "1e390180f754400ea11269a0b05d853434345bc1ca66028b54c082c544b5da79",
+      "result": "PASS",
+      "mapping": "rgbd",
+      "blocked_request": {
+        "code": "target_occupied",
+        "held_id": "cube",
+        "backend_commands": 0,
+        "target_m": [
+          0.755,
+          -0.07,
+          0.025
+        ],
+        "visible_ids": [
+          "cube",
+          "phaseasecondcube"
+        ],
+        "free": 6,
+        "occupied": 3,
+        "unknown": 201,
+        "queried_voxels": 210
+      },
+      "objects": [
+        {
+          "id": "cube",
+          "pick": "Picked 'cube'.",
+          "lift_mm": 92.08623319864273,
+          "place": "Placed 'cube'.",
+          "placement_error_mm": 15.951276298071928
+        },
+        {
+          "id": "phaseasecondcube",
+          "pick": "Picked 'phaseasecondcube'.",
+          "lift_mm": 91.89248830080032,
+          "place": "Placed 'phaseasecondcube'.",
+          "placement_error_mm": 17.00724084202853
+        }
+      ]
+    },
+    "mapping_lifecycle": {
+      "receipt": "final/run-6d4epkw8/mapping_lifecycle.json",
+      "sha256": "ca1126cb28eb9f87fdbe866f77222d241e7dc65c19c35178237c40ce71684919",
+      "result": "PASS",
+      "gt_placement": {
+        "clear": {
+          "free": 216,
+          "occupied": 0,
+          "unknown": 0,
+          "queried_voxels": 216
+        },
+        "blocked": {
+          "free": 0,
+          "occupied": 216,
+          "unknown": 0,
+          "queried_voxels": 216
+        }
+      },
+      "robot_only_voxels": 33,
+      "robot_only_voxels_absent": 33
+    },
+    "global_ground_truth": {
+      "receipt": "native/run-yqjsz7xc/global_ground_truth.json",
+      "sha256": "fe99a4677e0240ebb61ca78c4dae532db583f0c7f24129f0e25f4f8dd9426698",
+      "result": "PASS",
+      "endpoint_error_mm": 0.882179,
+      "observed_physics_steps": 109
+    },
+    "global_open": {
+      "receipt": "native/run-yqjsz7xc/global_open.json",
+      "sha256": "7580a7658fe5a6a192d438b7fb37395ca7d9a2dac40237cd97402916dd70c68a",
+      "result": "PASS",
+      "endpoint_error_mm": 1.006376,
+      "observed_physics_steps": 87
+    },
+    "global_rgbd": {
+      "receipt": "native/run-yqjsz7xc/global_rgbd.json",
+      "sha256": "23593aa536c103b2a9a274b155d61ca30e4a568950969f2e22e22902dae1ec26",
+      "result": "PASS",
+      "endpoint_error_mm": 1.288959,
+      "observed_physics_steps": 138
+    }
+  }
+}

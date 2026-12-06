@@ -5,7 +5,7 @@ import builtins
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from robot_skill_stack.integrations.isaac.config import load_scene_config
 from robot_skill_stack.integrations.isaac.observation_runtime import ObservationRuntime
@@ -46,11 +46,21 @@ def provider():
 
 
 class CallbackLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        timeline = Mock()
+        sdk = patch.dict('sys.modules', {'omni': SimpleNamespace(timeline=timeline), 'omni.timeline': timeline})
+        sdk.start()
+        self.addCleanup(sdk.stop)
+
     def runtime(self, world, hz=None):
         config = load_scene_config('config/scenes/playground.toml')
-        config = replace(config, world=replace(config.world, provider='ground_truth', update_hz=hz))
+        config = replace(config, world=replace(config.world, provider='ground_truth', update_hz=hz),
+                         spatial_mapping=replace(config.spatial_mapping, source='ground_truth'))
         updater = WorldModelUpdater(WorldModel(), provider())
         runtime = ObservationRuntime(world, config, updater)
+        # These tests drive physics callbacks only. Kit updates and mapping are idle.
+        runtime._prepare_sources = AsyncMock()
+        runtime.spatial_mapping = Mock()
         self.addCleanup(runtime.close)
         return runtime
 
@@ -59,7 +69,7 @@ class CallbackLifecycleTests(unittest.TestCase):
             with self.subTest(hz=hz):
                 world = StopPlayWorld()
                 runtime = self.runtime(world, hz)
-                asyncio.run(runtime.start(None))
+                asyncio.run(runtime.start(Mock()))
                 for _ in range(120):
                     world.tick(1/60)
                 self.assertEqual(runtime.updater.update_count, 1 + expected)  # Includes startup.
@@ -69,9 +79,9 @@ class CallbackLifecycleTests(unittest.TestCase):
         world.add_physics_callback('other_extension', foreign)
         for _ in range(20):
             runtime = self.runtime(world)
-            asyncio.run(runtime.start(None))
+            asyncio.run(runtime.start(Mock()))
             with self.assertRaisesRegex(RuntimeError, 'started'):
-                asyncio.run(runtime.start(None))
+                asyncio.run(runtime.start(Mock()))
             callback = world._physics_functions['world_model_updater']
             world.tick()
             self.assertEqual(runtime.updater.update_count, 2)
@@ -92,7 +102,7 @@ class CallbackLifecycleTests(unittest.TestCase):
         world.stop()
         runtime = self.runtime(world)
         with self.assertRaisesRegex(RuntimeError, 'another runtime'):
-            asyncio.run(runtime.start(None))
+            asyncio.run(runtime.start(Mock()))
         runtime.close()
         self.assertIs(world._physics_functions['world_model_updater'], foreign)
 
@@ -104,7 +114,7 @@ class CallbackLifecycleTests(unittest.TestCase):
         world.add_physics_callback = fail
         runtime = self.runtime(world)
         with self.assertRaisesRegex(ValueError, 'register failed'):
-            asyncio.run(runtime.start(None))
+            asyncio.run(runtime.start(Mock()))
         runtime.close()
         world.play()
         self.assertFalse(world._physics_callback_functions)

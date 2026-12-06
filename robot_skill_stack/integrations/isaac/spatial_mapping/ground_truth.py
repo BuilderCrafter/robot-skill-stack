@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 def prepare_ground_truth(stage: Usd.Stage | None = None, *,
                          excluded_paths: Sequence[str] = ('/Franka',),
-                         exclude_planner_floor: bool = False,
                          timestamp: float | None = None,
                          clock: Callable[[], float] = time.monotonic) -> GroundTruthInput:
     """Collect immutable USD geometry on the SDK owner thread; never rasterize."""
@@ -52,9 +51,8 @@ def prepare_ground_truth(stage: Usd.Stage | None = None, *,
     geometry_items = []
     for prim in stage.Traverse(Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)):
         path = str(prim.GetPath())
-        # Lula already registers the physical floor. Other prims here can be obstacles.
-        if exclude_planner_floor and path in ('/World/GroundPlane/CollisionMesh',
-                                              '/World/GroundPlane/CollisionPlane'):
+        # Placement and Lula account for this support surface analytically.
+        if path in ('/World/GroundPlane/CollisionMesh', '/World/GroundPlane/CollisionPlane'):
             continue
         if any(path == prefix or path.startswith(prefix + '/') for prefix in excluded_paths):
             continue

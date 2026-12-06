@@ -20,3 +20,7 @@ objects_root = "/World/Objects"
 [ground_truth.objects.cube]
 prim_path = "/World/Objects/Cube"
 size = [0.05, 0.05, 0.05]
+
+[spatial_mapping]
+source = "rgbd"
+automatic_robot_filter = true

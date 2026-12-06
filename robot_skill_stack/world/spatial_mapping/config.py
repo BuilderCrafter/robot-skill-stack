@@ -1,4 +1,4 @@
-"""Opt-in mapping settings, independent of the semantic observation provider."""
+"""Mapping settings, independent of the semantic observation provider."""
 from dataclasses import dataclass
 import math
 
@@ -12,7 +12,6 @@ class SpatialMappingConfig:
     Bounds and voxel size define the shared occupancy grid; camera and robot
     filtering parameters apply to the RGB-D source only.
     """
-    enabled: bool = False
     source: str = 'ground_truth'
     bounds_min: tuple[float, float, float] = (.10, -.45, -.05)
     bounds_max: tuple[float, float, float] = (.85, .45, .65)
@@ -38,8 +37,8 @@ class SpatialMappingConfig:
 
     def __post_init__(self) -> None:
         """Normalize grid bounds and validate sampling and freshness limits."""
-        if type(self.enabled) is not bool or self.source not in ('ground_truth', 'rgbd'):
-            raise ValueError('spatial_mapping needs enabled=true/false and source=ground_truth or rgbd')
+        if self.source not in ('ground_truth', 'rgbd'):
+            raise ValueError('spatial_mapping source must be ground_truth or rgbd')
         if type(self.automatic_robot_filter) is not bool:
             raise ValueError('spatial_mapping automatic_robot_filter must be true/false')
         if type(self.max_obstacles) is not int or not 1 <= self.max_obstacles <= 128:

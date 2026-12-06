@@ -31,8 +31,20 @@ automatic manipulation. After interruption, inspect the held state before retryi
 [Held-state logic](../robot_skill_stack/manipulation/held_state.py)
 
 **Place** takes an object-center target in world meters and uses the measured attachment offset to
-calculate the tool target. It checks endpoint reachability and overlap with other visible objects
-before issuing a motion or gripper command. It approaches, descends, verifies opening and retreats.
+calculate the tool target. Once the held ID and semantic source are valid, Place reads one fresh
+mapping publication. It checks every voxel intersecting the held object's axis-aligned target box
+plus 5 mm clearance, in one batch. Any occupied cell or any part outside the map refuses the
+request before motion or release. A block can therefore rule out a destination even if it has no
+semantic track. FREE and UNKNOWN are both permitted. A successful query means no known occupancy
+conflict. Rotated rectangular payloads retain the approximation from their
+estimated world-axis dimensions.
+
+For floor contact, set the requested center Z to half the estimated object height. The requested
+bottom can touch world Z = 0. Penetration greater than 1 nm is refused. Clearance
+stops at the floor. For RGB-D floor contact only, the query skips the single voxel layer containing
+Z = 0. Very thin obstacles confined to that layer can be missed. GT checks every intersecting layer.
+
+After acceptance, Place checks reachability, approaches, descends, verifies opening and retreats.
 A short-lived pose hint lets perception reassociate the released object with its original ID.
 
 | Mode | Completion |
@@ -42,8 +54,10 @@ A short-lived pose hint lets perception reassociate the released object with its
 
 A confirmed release persists even if retreat or position verification fails. `release_confirmed`,
 `retreat_ok` and `placement_verified` distinguish those outcomes. An occupied target leaves the
-object held. Placement checks depend on visible geometry and do not certify the transport path.
-[Placement planner](../robot_skill_stack/manipulation/placement/simple.py) ·
+object held. The robot filter removes the arm but can retain the payload or evidence at its former
+location, so a clear destination can be refused. The one-time check covers the destination only.
+Carrying motion and a released object's landing trajectory are outside its scope.
+[Placement planner](../robot_skill_stack/manipulation/placement/occupancy.py) ·
 [Place skill](../robot_skill_stack/manipulation/skills/place.py)
 
 ## Behavior trees

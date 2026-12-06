@@ -32,18 +32,17 @@ camera_prim_paths = ["/World/A", "/World/B"]
             path.write_text(text)
             return load_scene_config(path)
 
-    def test_mapping_defaults_disabled_without_changing_any_semantic_provider(self):
+    def test_mapping_defaults_to_ground_truth_independently_of_semantic_provider(self):
         self.assertEqual(SpatialMappingConfig.__module__, 'robot_skill_stack.world.spatial_mapping.config')
         for provider in ('perception', 'ground_truth', 'multi_view'):
             with self.subTest(provider=provider):
                 config = self.load(provider)
                 self.assertIs(type(config.spatial_mapping), SpatialMappingConfig)
                 self.assertEqual(config.world.provider, provider)
-                self.assertFalse(config.spatial_mapping.enabled)
+                self.assertEqual(config.mapping_settings.source, 'ground_truth')
 
     def test_rgbd_mapping_configuration_is_independent_of_semantic_provider_bounds_and_camera_count(self):
         mapping = '''[spatial_mapping]
-enabled = true
 source = "rgbd"
 bounds_min = [-0.1, -0.2, -0.3]
 bounds_max = [0.1, 0.2, 0.3]

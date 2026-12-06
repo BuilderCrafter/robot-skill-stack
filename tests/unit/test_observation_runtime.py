@@ -76,7 +76,8 @@ class ObservationRuntimeTests(unittest.TestCase):
     def make_runtime(self, spatial_mapping=None, robot_filter=None):
         runtime = ObservationRuntime(self.world, self.config, self.updater)
         runtime.pool, runtime.stage = self.pool, self.stage
-        runtime.spatial_mapping, runtime.robot_filter = spatial_mapping, robot_filter
+        runtime.spatial_mapping = spatial_mapping if spatial_mapping is not None else Mock(generation=0)
+        runtime.robot_filter = robot_filter
         runtime._owned_cameras.append(self.owned_camera)
         runtime._semantic_worker = ControlledWorker(self.provider.processor.compute)
         runtime._playing = True
@@ -153,7 +154,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         self.provider.close.assert_called_once()
         self.provider.associate.assert_not_called()
 
-    def test_only_gt_planning_omits_the_two_authored_floor_prims(self):
+    def test_gt_mapping_omits_only_the_two_authored_support_prims(self):
         from tests.unit.test_spatial_mapping_ground_truth import Prim, transform, usd_fixture
 
         floor = '/World/GroundPlane'
@@ -165,7 +166,7 @@ class ObservationRuntimeTests(unittest.TestCase):
             Prim(floor + '/CollisionMesh/LowLip', matrix=transform(low), size=.008),
             Prim('/World/Box', matrix=transform(high)), Prim('/Robot/Link'), Prim('/Ignored/Box'),
         ])
-        mapping = replace(self.config.spatial_mapping, enabled=True, source='ground_truth',
+        mapping = replace(self.config.spatial_mapping, source='ground_truth',
                           excluded_prim_paths=('/Ignored',))
         for strategy in ('direct', 'global'):
             with self.subTest(strategy=strategy), patch.dict(sys.modules, {'pxr': pxr}):
@@ -176,13 +177,12 @@ class ObservationRuntimeTests(unittest.TestCase):
                 service.submit.assert_called_once()
                 items = service.submit.call_args.args[0].ground_truth.items
                 centers = [(item.lower + item.upper) / 2 for item in items]
-                expected = [low, high] if strategy == 'global' else [(0., 0., 0.)] * 2 + [low, high]
-                np.testing.assert_allclose(centers, expected)
+                np.testing.assert_allclose(centers, [low, high])
 
     def test_shared_cameras_reuse_frames_when_mapping_is_due_between_semantic_updates(self):
         from tests.unit.test_shared_frames import camera
         self.config = replace(self.config, spatial_mapping=replace(self.config.spatial_mapping,
-            enabled=True, source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
+            source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
         cameras = {path: camera() for path in self.config.multi_view.camera_prim_paths}
         self.pool = SharedFramePool(cameras, clock=lambda: self.now.return_value)
         service = Mock(generation=0)
@@ -212,7 +212,7 @@ class ObservationRuntimeTests(unittest.TestCase):
         from tests.unit.test_shared_frames import camera
         paths = self.config.multi_view.camera_prim_paths[:1]
         self.config = replace(self.config, multi_view=replace(self.config.multi_view, camera_prim_paths=paths),
-            spatial_mapping=replace(self.config.spatial_mapping, enabled=True, source='rgbd', camera_prim_paths=paths))
+            spatial_mapping=replace(self.config.spatial_mapping, source='rgbd', camera_prim_paths=paths))
         source = camera()
         self.pool = SharedFramePool({paths[0]: source}, clock=lambda: self.now.return_value)
         service = Mock(generation=0)
@@ -232,7 +232,7 @@ class ObservationRuntimeTests(unittest.TestCase):
 
     def test_robot_source_failure_blocks_mapping_publication_until_recovery(self):
         self.config = replace(self.config, spatial_mapping=replace(self.config.spatial_mapping,
-            enabled=True, source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
+            source='rgbd', camera_prim_paths=self.config.multi_view.camera_prim_paths))
         service = Mock(generation=0)
         robot = NS(source_error='Invalid PhysX tensor handle', prepare=Mock(return_value={}), close=Mock())
         runtime = self.make_runtime(spatial_mapping=service, robot_filter=robot)

@@ -12,7 +12,7 @@ import numpy as np
 
 from robot_skill_stack.common.types import GripperState, Pose
 from robot_skill_stack.manipulation.backend import BackendResult
-from robot_skill_stack.manipulation.motion import MappingSourceProvider
+from robot_skill_stack.world.spatial_mapping import MappingSourceProvider
 from robot_skill_stack.manipulation.motion.joint_route import PlanningFailure, simulation_progress
 from robot_skill_stack.world.spatial_mapping.frozen import MappingSourceError, select_mapping_publication
 from .collision_model import FrankaCollisionModel, load_franka_collision_model

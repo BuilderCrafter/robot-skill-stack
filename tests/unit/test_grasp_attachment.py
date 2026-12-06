@@ -16,6 +16,7 @@ from robot_skill_stack.runtime.skill import FailureCode
 from robot_skill_stack.world.model.entities import WorldObject
 from robot_skill_stack.world.model.world_model import WorldModel
 from tests.support.manipulation import FakeAsyncBackend
+from tests.unit.test_occupancy_placement import placement_fixture
 from tests.unit.test_grasp_clearance import solid
 
 
@@ -82,7 +83,8 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
                                             current_pose=backend.get_end_effector_pose)
         registry = SkillRegistry()
         registry.register(PickSkill(backend, wm, grasp))
-        registry.register(PlaceSkill(backend, wm))
+        _, placement = placement_fixture()
+        registry.register(PlaceSkill(backend, wm, placement))
         return wm, backend, RobotRuntime(registry, wm)
 
     async def pair(self, obj):
@@ -120,10 +122,10 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(wm.held_object_offset_in_ee[2], .029)
 
     async def test_explicit_wrist_rotation_rotates_offset_instead_of_adding_world_z(self):
-        wm, backend, _ = self.stack()
+        wm, backend, runtime = self.stack()
         wm.set_held("target", object_offset_in_ee=[.01, .02, .03])
         target = Pose([.45, .25, .05], _top_q(np.pi/2))
-        _, release, _ = PlaceSkill(backend, wm)._poses(target)
+        _, release, _ = runtime.registry.get("place")._poses(target)
         np.testing.assert_allclose(release.position+quat_matrix(release.orientation) @ wm.held_object_offset_in_ee,
                                    target.position, atol=1e-9)
 

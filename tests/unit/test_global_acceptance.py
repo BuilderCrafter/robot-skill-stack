@@ -36,14 +36,13 @@ class ReferenceIntegrityTests(unittest.TestCase):
                 path=Path(directory)/(source+'.toml');path.write_text(native.profile_text(source,original))
                 cfg=load_scene_config(path)
                 self.assertEqual(cfg.spatial_mapping.source, source)
-                self.assertTrue(cfg.spatial_mapping.enabled)
                 if source=='ground_truth':self.assertEqual(cfg.ground_truth.objects_root,'/World/ReactiveEvaluation')
                 else:self.assertEqual(path.read_text(),original)
 
     def test_physical_fixture_and_capture_profile_match_accepted_inputs(self):
         digests = {
             'global_partial.json': 'ab781fd204f94f5bef779d4b6e96254e3689d660deb82506a6eba644fe61e121',
-            'global_rgbd_partial.toml': 'aee0efca2ebd63a6c3b9eef6c74aacede33a7c617ba6e75b07180104bc04efa2',
+            'global_rgbd_partial.toml': '7e0d06de7d3b913e67ecb81b5e0cac385e79eeedff81c211c1640eff2231177a',
         }
         for name, digest in digests.items():
             with self.subTest(fixture=name):

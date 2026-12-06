@@ -99,11 +99,9 @@ class SceneConfig:
     motion: MotionConfig = field(default_factory=MotionConfig)
 
     def __post_init__(self):
-        if self.motion.strategy == 'global':
-            if not self.spatial_mapping.enabled:
-                raise ValueError('Global motion requires enabled Spatial Mapping')
-            if self.spatial_mapping.source == 'rgbd' and not self.spatial_mapping.automatic_robot_filter:
-                raise ValueError('RGB-D global motion requires automatic robot self-filtering')
+        if (self.motion.strategy == 'global' and self.spatial_mapping.source == 'rgbd'
+                and not self.spatial_mapping.automatic_robot_filter):
+            raise ValueError('RGB-D global motion requires automatic robot self-filtering')
 
     @cached_property
     def semantic_camera_paths(self) -> tuple[str, ...]:
@@ -117,11 +115,11 @@ class SceneConfig:
     def mapping_settings(self) -> SpatialMappingConfig:
         """Resolve omitted RGB-D cameras and the configured robot exclusion once per scene."""
         settings = self.spatial_mapping
-        if settings.enabled and settings.source == 'rgbd' and not settings.camera_prim_paths:
+        if settings.source == 'rgbd' and not settings.camera_prim_paths:
             if not self.semantic_camera_paths:
                 raise ValueError('RGB-D mapping with ground-truth semantics requires camera_prim_paths')
             return replace(settings, camera_prim_paths=self.semantic_camera_paths)
-        if (settings.enabled and settings.source == 'ground_truth'
+        if (settings.source == 'ground_truth'
                 and self.robot.prim_path not in settings.excluded_prim_paths):
             return replace(settings, excluded_prim_paths=(*settings.excluded_prim_paths, self.robot.prim_path))
         return settings
@@ -133,7 +131,7 @@ class SceneConfig:
             paths.append(self.ground_truth.objects_root)
             paths.extend(obj.prim_path for obj in self.ground_truth.objects.values())
         settings = self.mapping_settings
-        if settings.enabled and settings.source == 'rgbd':
+        if settings.source == 'rgbd':
             paths.extend(settings.camera_prim_paths)
         return tuple(paths)
 

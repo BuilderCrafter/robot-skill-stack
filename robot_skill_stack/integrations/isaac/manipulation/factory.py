@@ -10,7 +10,8 @@ from pxr import PhysxSchema, Usd
 from robot_skill_stack.integrations.isaac.config import MotionConfig, RobotConfig
 from robot_skill_stack.integrations.isaac.manipulation.franka_backend import IsaacFrankaBackend
 from robot_skill_stack.manipulation.grasping.types import ParallelJawGripperSpec
-from robot_skill_stack.manipulation.motion import MappingSourceProvider, MotionStrategy
+from robot_skill_stack.world.spatial_mapping import MappingSourceProvider
+from robot_skill_stack.manipulation.motion import MotionStrategy
 
 if TYPE_CHECKING:
     from isaacsim.core.api import World
@@ -59,7 +60,7 @@ def create_backend(world: World, robot: Franka, config: RobotConfig, *, motion: 
     if not isinstance(selected, MotionConfig):
         selected = MotionConfig(**vars(selected))
     if selected.strategy == 'global' and not callable(mapping_source_provider):
-        raise ValueError('Global motion requires enabled Spatial Mapping access')
+        raise ValueError('Global motion requires spatial mapping access')
 
     def strategy_factory(backend: IsaacFrankaBackend) -> MotionStrategy:
         if selected.strategy == 'global':

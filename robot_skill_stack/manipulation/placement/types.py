@@ -7,6 +7,9 @@ from typing import Any
 
 class PlacementFailureReason(str, Enum):
     OBJECT_SIZE_UNKNOWN = "object_size_unknown"
+    MAPPING_UNAVAILABLE = "mapping_unavailable"
+    INVALID_TARGET = "invalid_target"
+    OUT_OF_BOUNDS = "out_of_bounds"
     TARGET_OCCUPIED = "target_occupied"
 
 

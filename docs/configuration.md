@@ -21,30 +21,32 @@ runtime's profile.
 | `[perception]` | V1 requires `camera_prim_path`. `resolution` defaults to `[640, 480]`. |
 | `[multi_view]` | Set `camera_prim_paths` to one or more distinct absolute USD camera paths. Defaults include `resolution = [640, 480]`, `max_skew = 0.025` s, `stride = 2` and `voxel_size = 0.002` m. All listed cameras must supply an eligible exposure. |
 | `[ground_truth]` | GT semantics require `objects_root`. Optional `[ground_truth.objects.<id>]` entries specify `prim_path` and may override `size` and `graspable`. |
-| `[spatial_mapping]` | Disabled by default. When `enabled = true`, `source` selects `"ground_truth"` or `"rgbd"`. `bounds_min`, `bounds_max`, `voxel_size` and the sampling budgets define coverage. The default mapping rate is 2 Hz. |
+| `[spatial_mapping]` | Always initialized. `source` selects `"ground_truth"` (default when omitted) or `"rgbd"`. `bounds_min`, `bounds_max`, `voxel_size` and the sampling budgets define coverage. The default mapping rate is 2 Hz. |
 | `[motion]` | `strategy` selects `"direct"` (default) or `"global"`. Global defaults to `rrt_seed = 123456` and `rrt_max_iterations = 10000`. |
 
-For semantic GT, make a copy of the complete playground profile and change `[world].provider` to
-`"ground_truth"`. For a one-camera multiview trial, copy the multiview profile and keep one existing
-path in `[multi_view].camera_prim_paths`. A singleton still runs the multiview algorithm and
+When migrating an older profile, remove the retired `enabled` key from `[spatial_mapping]`.
+Omitting the entire section selects the default GT map. The shipped camera demos explicitly select
+robot-filtered RGB-D mapping and inherit their semantic camera paths.
+For semantic GT, set `[world].provider = "ground_truth"` in a copy of the playground profile.
+Either select ground-truth mapping too, or supply explicit mapping camera paths for RGB-D.
+For a one-camera multiview trial, copy the multiview profile and keep one existing path in `[multi_view].camera_prim_paths`. A singleton still runs the multiview algorithm and
 requires a distinct exposure for each update.
 
 ## Global planning profiles
 
-For GT obstacles, append the following sections to a copy of the playground profile. The cube's
-semantic observations still come from V1.
+For GT obstacles, replace the existing mapping section in a copy of the playground profile and
+add the motion section below. The cube's semantic observations still come from V1.
 
 ```toml
 [motion]
 strategy = "global"
 
 [spatial_mapping]
-enabled = true
 source = "ground_truth"
 ```
 
-For RGB-D, start with the complete acceptance profile linked above. Global motion requires enabled
-mapping, and RGB-D global motion also requires `automatic_robot_filter = true`. Omitted RGB-D
+For RGB-D, start with the complete acceptance profile linked above. Both RGB-D global motion and
+occupancy-based Place require `automatic_robot_filter = true`. Omitted RGB-D
 mapping camera paths inherit the semantic camera paths. With GT semantics, specify
 `[spatial_mapping].camera_prim_paths` explicitly. Shared paths reuse the same cameras.
 

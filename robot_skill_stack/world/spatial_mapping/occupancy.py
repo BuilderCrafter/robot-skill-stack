@@ -47,6 +47,20 @@ class GridSpec:
                                    np.asarray(self.shape)-1).astype(np.int64)
         return indices
 
+    def intersecting_indices(self, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
+        """Cells with positive-volume overlap with an in-bounds, half-open AABB."""
+        limits = (np.array([lower, upper]) - self.bounds_min) / self.voxel_size
+        # A face assembled from a center, size and clearance can miss an integer
+        # index by a few floating-point ULPs. Resolve ties before floor/ceil.
+        nearest = np.rint(limits)
+        tolerance = 8 * np.spacing(np.maximum(1., np.abs(limits)))
+        limits = np.where(np.abs(limits - nearest) <= tolerance, nearest, limits)
+        first = np.minimum(np.floor(limits[0]).astype(int), np.asarray(self.shape) - 1)
+        stop = np.minimum(np.ceil(limits[1]).astype(int), self.shape)
+        stop = np.where(upper == self.bounds_max, self.shape, stop)
+        axes = [np.arange(a, b) for a, b in zip(first, stop)]
+        return np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)
+
     def indices_to_centers(self, indices: np.ndarray | Sequence) -> np.ndarray:
         """Return centers of clipped cells, including partial boundary cells."""
         indices = np.asarray(indices, np.int64).reshape(-1, 3)

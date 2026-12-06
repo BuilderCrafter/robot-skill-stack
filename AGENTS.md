@@ -10,8 +10,11 @@ change tied to a supported scenario or a reproducible failure.
   publish the same observation contract. Ground truth can also provide observations. The persistent
   WorldModel owns object identity, visibility and held state and supplies them to skills and the GUI.
   Select the semantic source and spatial-mapping source independently in the scene profile.
-- **Spatial mapping.** Spatial mapping is the sole source of environmental obstacle boxes for
-  global planning. The grid bounds limit coverage. Voxelization, approximate boxes and bounded
+- **Spatial mapping.** Every initialized runtime maintains occupancy independently of semantics.
+  Place checks one fresh mapping view before motion, permits UNKNOWN cells within bounds, and
+  rejects known occupancy conflicts. Spatial mapping supplies every environmental obstacle box for
+  global planning. Only global motion needs obstacle extraction. Keep inferred RGB-D boxes opt-in.
+  The grid bounds limit coverage. Voxelization, approximate boxes and bounded
   obstacle selection limit the detail a planner receives. Preserve original exposure timestamps,
   simulation generations and evidence expiry. Require measured support for inferred geometry.
 - **Robot self-filtering.** Treat robot meshes, scale, link structure and mesh-to-body transforms
