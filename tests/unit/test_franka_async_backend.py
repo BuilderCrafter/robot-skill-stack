@@ -148,6 +148,7 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
         module = load_backend_module()
         cls = module.IsaacFrankaBackend
         backend = cls.__new__(cls)  # Supply SDK boundaries without creating a native controller.
+        backend._closed = False
         backend._motion_active = False
         backend._motion_strategy = module.DirectRmpflowStrategy(backend)
         state = NS(updates=0, position=Pose([0, 0, 0]))
@@ -181,6 +182,16 @@ class FrankaCommandTests(unittest.IsolatedAsyncioTestCase):
                 state.position = target
         backend._next_update = next_update
         return backend, state, target
+
+    async def test_closed_backend_cannot_command_a_reused_robot(self):
+        backend, _, target = self.adapter()
+        backend.close()
+        backend.close()
+        self.assertFalse(backend.is_ready)
+        for result in (await backend.move_to_pose_async(target), await backend.open_gripper_async(),
+                       await backend.close_gripper_async()):
+            self.assertFalse(result.ok)
+        backend.robot.apply_action.assert_not_called()
 
     async def test_motion_yields_before_observing_progress_without_blocking_step(self):
         backend, state, target = self.adapter()

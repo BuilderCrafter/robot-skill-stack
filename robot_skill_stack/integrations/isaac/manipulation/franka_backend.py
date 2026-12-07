@@ -43,6 +43,7 @@ class IsaacFrankaBackend(ManipulationBackend):
     ) -> None:
         self.world = world
         self.robot = robot
+        self._closed = False
         self.end_effector_frame = end_effector_frame
         self.position_tolerance = position_tolerance
         self.orientation_tolerance = orientation_tolerance
@@ -97,13 +98,16 @@ class IsaacFrankaBackend(ManipulationBackend):
         return getattr(self._motion_strategy, 'supports_contact_motion', True)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         close = getattr(self._motion_strategy, 'close', None)
         if close is not None:
             close()
 
     @property
     def is_ready(self) -> bool:
-        return bool(self.robot.handles_initialized)
+        return not self._closed and bool(self.robot.handles_initialized)
 
     def _update_base(self) -> None:
         position, orientation = self.robot.get_world_pose()
@@ -208,6 +212,8 @@ class IsaacFrankaBackend(ManipulationBackend):
     ) -> BackendResult:
         # One arm-command owner on the cooperative Kit loop, including direct
         # backend callers that do not enter RobotRuntime's skill busy guard.
+        if self._closed:
+            return BackendResult(False, "Robot backend is closed.")
         if self._motion_active:
             return BackendResult(False, "Arm motion is already in progress.")
         self._motion_active = True
@@ -223,6 +229,8 @@ class IsaacFrankaBackend(ManipulationBackend):
 
     async def open_gripper_async(self) -> BackendResult:
         """Apply 60 opening updates, then verify travel from measured fingers."""
+        if self._closed:
+            return BackendResult(False, "Robot backend is closed.")
         self._gripper_command = 'open'
         action = self.robot.gripper.forward(action="open")
         for _ in range(60):
@@ -240,6 +248,8 @@ class IsaacFrankaBackend(ManipulationBackend):
 
     async def close_gripper_async(self, width: float | None = None) -> BackendResult:
         """Apply 90 closing updates; command completion alone does not prove a grasp."""
+        if self._closed:
+            return BackendResult(False, "Robot backend is closed.")
         if width is not None:
             return BackendResult(
                 False,

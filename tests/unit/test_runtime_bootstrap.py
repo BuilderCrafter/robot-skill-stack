@@ -6,6 +6,7 @@ from dataclasses import replace
 import importlib.util
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, call, patch
@@ -223,6 +224,44 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(len(e.world._physics_functions),1); self.assertTrue(a.world_updater._closed)
             e.providers[0].close.assert_called_once(); b.close()
         self.run_case(fn)
+
+    def test_build_cannot_replace_a_busy_or_loaded_runtime(self):
+        async def run(m, env):
+            first = await m.build_runtime('a.toml')
+            try:
+                first.runtime._busy = True
+                with self.assertRaisesRegex(RuntimeError, 'before replacing'):
+                    await m.build_runtime('b.toml')
+                first.runtime._busy = False
+                first.world_model.set_held('cube', object_offset_in_ee=[0, 0, 0])
+                with self.assertRaisesRegex(RuntimeError, 'before replacing'):
+                    await m.build_runtime('b.toml')
+                self.assertIs(env.world._robot_skill_stack_bundle, first)
+                self.assertFalse(first._closed)
+            finally:
+                first.close()
+        self.run_case(run)
+
+    def test_same_file_is_reread_after_shutdown(self):
+        async def run(m, env):
+            base = (ROOT/'config/scenes/playground.toml').read_text().replace(
+                'provider = "perception"', 'provider = "ground_truth"').replace('source = "rgbd"', 'source = "ground_truth"')
+            with TemporaryDirectory() as directory, patch.object(m, 'load_scene_config', load_scene_config):
+                profile = Path(directory)/'scene.toml'
+                profile.write_text(base)
+                old = await m.build_runtime(profile)
+                old.close()
+                profile.write_text(base + '\nvoxel_size = 0.02\n[motion]\nstrategy = "global"\n')
+                new = await m.build_runtime(profile)
+                try:
+                    self.assertEqual(new.config.motion.strategy, 'global')
+                    self.assertEqual(new.spatial_mapping.settings.voxel_size, .02)
+                    self.assertIsNot(new.world_model, old.world_model)
+                    self.assertIs(new.world, old.world)
+                    self.assertEqual(len(env.world._physics_functions), 1)
+                finally:
+                    new.close()
+        self.run_case(run)
 
     def test_concurrent_build_rejected(self):
         async def fn(m,e):

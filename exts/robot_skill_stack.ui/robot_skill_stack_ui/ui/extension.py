@@ -56,11 +56,10 @@ class RobotSkillStackExtension(omni.ext.IExt):
         for task in tuple(self._tasks):
             task.cancel()
         self._tasks.clear()
-        if self.bundle is not None:
-            try:
-                self.bundle.close()
-            except Exception:
-                pass
+        try:
+            self._close_runtime()
+        except Exception:
+            carb.log_error(f'[robot_skill_stack.ui] runtime cleanup: {traceback.format_exc()}')
         self.panel.destroy()
         retire_window(self.window)
         self.selected_id = None
@@ -107,11 +106,17 @@ class RobotSkillStackExtension(omni.ext.IExt):
             selected=selected)
 
     def _initialize_clicked(self):
-        if self.busy or (self.bundle is not None and self.bundle.runtime.busy) or self._pending_clear is not None:
+        if self._shutting_down or self.busy or self._pending_clear is not None:
             return
-        if self.bundle is not None and self._robot_ready():
-            self._set_status('Runtime already initialized. Restart Isaac to change profiles.', 'success')
-            return
+        if self.bundle is not None:
+            if self.bundle.runtime.busy:
+                return
+            if self.bundle.world_model.held_object_id is not None:
+                self._set_status('Release the held object before reinitializing.', 'warning')
+                return
+            if self._robot_ready():
+                self._set_status('Use Shutdown Runtime before changing profiles.', 'info')
+                return
         self.busy = True
         self._update_controls()
         self._spawn(self._initialize(), 'runtime initialization')
@@ -122,9 +127,12 @@ class RobotSkillStackExtension(omni.ext.IExt):
             profile = Path(self.panel.profile.model.get_value_as_string()).expanduser()
             if not profile.is_absolute():
                 profile = ROOT / profile
-            previous, self.bundle, self.selected_id = self.bundle, None, None
-            if previous is not None:
-                previous.close()
+            if self.bundle is not None:
+                # An external skill can start after the click and before this coroutine runs.
+                if self.bundle.runtime.busy or self.bundle.world_model.held_object_id is not None:
+                    self._set_status('Runtime is busy or holding an object. Reinitialization cancelled.', 'warning')
+                    return
+                self._close_runtime()
             self._refresh(force=True)
             bundle = await build_runtime(profile)
             if self._shutting_down:
@@ -135,9 +143,42 @@ class RobotSkillStackExtension(omni.ext.IExt):
             self._object_signature = None
             self._set_status('Runtime ready', 'success')
         except Exception as exc:
-            self.bundle = self.selected_id = None
             self._set_status(f'Initialization failed: {type(exc).__name__}: {exc}', 'error')
             carb.log_error(f'[robot_skill_stack.ui] initialization: {exc}\n{traceback.format_exc()}')
+        finally:
+            self.busy = False
+            self._refresh(force=True)
+
+    def _close_runtime(self):
+        bundle, self.bundle = self.bundle, None
+        self.selected_id = self._active_profile = self._object_signature = None
+        self._diagnostic_at = 0.0
+        try:
+            if bundle is not None:
+                bundle.close()
+        finally:
+            self.panel.hide_dialog('detail_dialog')
+            self.panel.hide_dialog('profile_dialog')
+
+    def _shutdown_clicked(self):
+        bundle = self.bundle
+        if self._shutting_down or bundle is None:
+            return
+        if self.busy or bundle.runtime.busy or self._pending_clear is not None:
+            self._set_status('Wait for the active operation or confirmation to finish.', 'warning')
+            return
+        if bundle.world_model.held_object_id is not None:
+            self._set_status('Release the held object before shutting down the runtime.', 'warning')
+            return
+        # Check and close on the same Kit thread without yielding to another command.
+        self.busy = True
+        try:
+            self._update_controls()
+            self._close_runtime()
+            self._set_status('Runtime shut down. Select a profile and initialize.', 'success')
+        except Exception as exc:
+            self._set_status(f'Runtime shutdown failed: {type(exc).__name__}: {exc}', 'error')
+            carb.log_error(f'[robot_skill_stack.ui] runtime shutdown: {traceback.format_exc()}')
         finally:
             self.busy = False
             self._refresh(force=True)
@@ -328,6 +369,7 @@ class RobotSkillStackExtension(omni.ext.IExt):
         self._object_signature = signature
         if self.bundle is None:
             self.panel.runtime_info.text = 'Not initialized'
+            self.panel.runtime_info.tooltip = ''
             self.panel.held.text = 'Held object:   None'
             self.panel.ee.text = 'EE position:   unavailable'
             self._update_controls()

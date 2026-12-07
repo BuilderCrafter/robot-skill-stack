@@ -2,8 +2,9 @@
 
 Open a USD scene in Isaac, then select one complete TOML profile in the Robot Skill Stack panel.
 Prim paths refer to the open stage. The profile selects the semantic source, mapping source and
-motion strategy independently within the constraints below. Restart Isaac before changing a ready
-runtime's profile.
+motion strategy independently within the constraints below. Release the held object and press
+**Shutdown Runtime** before selecting or editing a profile. **Initialize Runtime** rereads the TOML
+and reuses the compatible stage and robot.
 
 | Starting point | Stage | Purpose |
 |---|---|---|

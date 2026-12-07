@@ -2,11 +2,15 @@
 
 Launch Isaac with the repository wrapper, open the matching stage and select the TOML in **Scene
 Profile**. The field accepts repository-relative and absolute paths. **Initialize Runtime** creates
-the backend, skills and sources for that stage. A ready runtime keeps its profile for the session.
+the backend, skills and sources for that stage. To switch, finish the active operation, release
+any held object and press **Shutdown Runtime**. Select another compatible profile or edit the same
+TOML on disk, then press **Initialize Runtime**. Initialization rereads the file and resets the World
+with the existing robot prim. Shutdown leaves the stage open and the timeline under Isaac's control.
 [Installation and launch](../README.md) · [Scene profiles](configuration.md)
 
 | Control | What it does |
 |---|---|
+| Shutdown Runtime | Closes runtime workers, sensors, callbacks and the backend, and clears the panel's object selection. Available while idle with an empty gripper and no pending confirmation. |
 | Object ID or WorldModel row | Selects a persistent object for Pick or a behavior tree. Rows display measured class, pose, size, visibility and held state. Lost IDs can remain visible *as rows*. |
 | Move / Move To | Moves the tool to **Target XYZ** in world meters, preserving its current orientation. |
 | Pick / Place | Picks the selected visible, graspable object. Place uses the held ID and interprets **Target XYZ** as the desired **object center**. GUI placement uses stable mode. |

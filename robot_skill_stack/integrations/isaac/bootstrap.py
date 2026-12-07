@@ -103,6 +103,8 @@ async def _build_runtime(
 
     previous = getattr(world, '_robot_skill_stack_bundle', None)
     if previous is not None:
+        if previous.runtime.busy or previous.world_model.held_object_id is not None:
+            raise RuntimeError('Finish the active skill and release the held object before replacing the runtime')
         previous.close()
     robot = create_robot(world, config.robot)
 

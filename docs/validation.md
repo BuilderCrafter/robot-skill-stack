@@ -28,6 +28,17 @@ under its artifacts directory. The runner requires a successful child exit and a
 result with measurements. Check the group exit status and `summary.json` even when Kit exits
 normally.
 
+## Same-stage runtime switching
+
+On December 8, 2026, the university desktop ran four initializations in one Isaac process on
+Playground. V1 with RGB-D mapping switched to ground truth, reread the same edited TOML with
+20 mm voxels and global motion, then returned to V1. Ground truth published the expected classes
+and primitive shapes for all 13 cases, including an instance, a sphere named `Cube` and an
+untagged mesh named `Cube`. Pick, Home, Place and Home succeeded after switching. Shutdown refused a held cube and
+released the owned workers, cameras and callbacks after release. The timeline kept playing and
+the log contained no PhysX invalidated-view warning. The local native receipt is
+`outputs/runtime-shutdown-classification-20261208/main-final/receipt.json`.
+
 ## Mandatory mapping and placement
 
 The feature based on `9f59b5cfb193c749f79f08574dbd7589bbba4dc8` was tested on the same Isaac

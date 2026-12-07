@@ -68,6 +68,74 @@ class ControlPanelTests(unittest.TestCase):
             self.assertFalse(self.c.busy)
         asyncio.run(run())
 
+    def test_runtime_shutdown_clears_session_and_reenables_profile(self):
+        bundle = self.bind()
+        self.c._active_profile = 'old.toml'
+        self.c._diagnostic_at = 99.
+        self.panel._show_details(bundle.world_model.require('object_1'))
+        self.assertTrue(self.panel.buttons['shutdown'].enabled)
+        self.assertFalse(self.panel.buttons['initialize'].enabled)
+        self.assertFalse(self.panel.profile.enabled)
+        self.c._shutdown_clicked()
+        self.c._shutdown_clicked()
+        bundle.close.assert_called_once()
+        self.assertIsNone(self.c.bundle)
+        self.assertIsNone(self.c.selected_id)
+        self.assertIsNone(self.c._active_profile)
+        self.assertEqual(self.c._diagnostic_at, 0.)
+        self.assertEqual(self.panel.objects, ())
+        self.assertIsNone(self.panel.detail_dialog)
+        self.assertEqual(self.panel.runtime_info.text, 'Not initialized')
+        self.assertEqual(self.panel.runtime_info.tooltip, '')
+        self.assertTrue(self.panel.profile.enabled)
+        self.assertTrue(self.panel.buttons['initialize'].enabled)
+        for key in ('shutdown', 'pick', 'place', 'move', 'move_to', 'home', 'task', 'recovery'):
+            self.assertFalse(self.panel.buttons[key].enabled, key)
+
+    def test_shutdown_guards_initialization_skills_confirmations_and_held_state(self):
+        bundle = self.bind()
+        for owner in (self.c, bundle.runtime):
+            owner.busy = True
+            self.c._update_controls()
+            self.assertFalse(self.panel.buttons['shutdown'].enabled)
+            self.c._shutdown_clicked()
+            owner.busy = False
+        bundle.world_model.set_held('object_1', object_offset_in_ee=[0, 0, 0], uncertain=True)
+        self.c._clear_held_clicked()
+        self.c._shutdown_clicked()
+        self.assertIsNotNone(self.c._pending_clear)
+        self.c._cancel_clear_held()
+        bundle.backend.is_ready = False
+        self.c._refresh()
+        self.assertFalse(self.panel.buttons['initialize'].enabled)
+        self.assertFalse(self.panel.buttons['shutdown'].enabled)
+        self.c._initialize_clicked()
+        self.c._shutdown_clicked()
+        bundle.close.assert_not_called()
+        self.assertEqual(bundle.world_model.held_object_id, 'object_1')
+
+    def test_close_failure_is_visible_and_failed_init_can_be_retried(self):
+        bundle = self.bind()
+        bundle.close.side_effect = RuntimeError('camera detach failed')
+        self.c._shutdown_clicked()
+        self.assertIn('camera detach failed', self.panel.status.text)
+        self.assertIsNone(self.c.bundle)
+        replacement = bundle_()
+        self.panel.profile.model.set_value('/tmp/replacement.toml')
+        async def run():
+            build = AsyncMock(side_effect=[ValueError('bad profile'), replacement])
+            with patch.object(self.module, 'build_runtime', build):
+                self.c._initialize_clicked()
+                self.c._shutdown_clicked()
+                await asyncio.gather(*self.c._tasks)
+                self.assertIn('bad profile', self.panel.status.text)
+                self.assertTrue(self.panel.buttons['initialize'].enabled)
+                self.c._initialize_clicked()
+                await asyncio.gather(*self.c._tasks)
+            self.assertEqual(self.c._active_profile, '/tmp/replacement.toml')
+            self.assertIs(self.c.bundle, replacement)
+        asyncio.run(run())
+
     def test_async_skill_path_and_double_click_guard(self):
         bundle = self.bind()
         async def run():

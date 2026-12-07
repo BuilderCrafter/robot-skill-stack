@@ -102,7 +102,10 @@ class ControlPanel:
                     self.profile = ui.StringField(tooltip='TOML profile path, relative to the repository or absolute.')
                     self.profile.model.set_value('config/scenes/playground.toml')
                     self._action('profile', '', self._show_profiles, icon='folder', width=30)
-                self._action('initialize', 'Initialize Runtime', c._initialize_clicked, icon='play', name='primary')
+                with ui.HStack(height=30, spacing=7):
+                    self._action('initialize', 'Initialize Runtime', c._initialize_clicked, icon='play', name='primary')
+                    self._action('shutdown', 'Shutdown Runtime', c._shutdown_clicked,
+                                 tooltip='Release the held object and finish active operations before shutdown.')
             with section('Selected Object', 'cube_outline'):
                 with ui.HStack(height=28, spacing=7):
                     ui.Label('Object ID', name='muted', width=84)
@@ -236,7 +239,8 @@ class ControlPanel:
     def set_enabled(self, *, initialized, ready, busy, held_id, selected, observations_fresh):
         idle = not busy and self.dialog is None
         motion = initialized and ready and idle
-        values = {'initialize': idle, 'profile': idle and not (initialized and ready),
+        values = {'initialize': idle and (not initialized or (not ready and not held_id)),
+                  'shutdown': initialized and idle and not held_id, 'profile': idle and not initialized,
                   'pick': motion and observations_fresh and not held_id and selected is not None and selected.visible,
                   'place': motion and observations_fresh and bool(held_id), 'move': motion, 'move_to': motion, 'home': motion,
                   'task': motion and observations_fresh and not held_id and selected is not None and selected.visible,
@@ -269,7 +273,7 @@ class ControlPanel:
                         button('Clear Held State', self.c._confirm_clear_held, name='primary')
 
     def _show_profiles(self):
-        if self.c.busy or self.dialog is not None:
+        if self.c.bundle is not None or self.c.busy or self.dialog is not None:
             return
         self.hide_dialog('profile_dialog')
         self.profile_dialog = ui.Window('Scene Profiles', width=500, height=240)
@@ -285,7 +289,7 @@ class ControlPanel:
                                 button(value, partial(self._choose_profile, value))
 
     def _choose_profile(self, value):
-        if not self.c.busy and not self.c._robot_ready():
+        if not self.c.busy and self.c.bundle is None:
             self.profile.model.set_value(value)
         self.hide_dialog('profile_dialog')
 

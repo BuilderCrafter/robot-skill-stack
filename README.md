@@ -26,8 +26,9 @@ py_trees 2.6.0 in the repository-local `.deps` directory once, then launch the G
 
 For later sessions, run `./run_isaac_sim.sh`. It puts `.deps` first on the Python path, imports
 NumPy before Kit starts, and enables the Robot Skill Stack extension. Open a stage, select its
-**Scene Profile** in the panel and press **Initialize Runtime**. Restart Isaac before switching a
-ready runtime to a different profile.
+**Scene Profile** in the panel and press **Initialize Runtime**. To change profiles on the same
+stage and robot, release any held object, press **Shutdown Runtime**, select or edit the TOML and
+press **Initialize Runtime** again.
 
 | Demonstration | Stage and **Scene Profile** | What to try |
 |---|---|---|

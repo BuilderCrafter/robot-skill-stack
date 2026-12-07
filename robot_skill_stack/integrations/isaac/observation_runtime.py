@@ -258,12 +258,12 @@ class ObservationRuntime:
             return
         self._state = 'closed'
         self._subscription = self._timeline_subscription = None
-        failure = None
+        failures = []
         if self._physics is not None:
             try:
                 self._physics.remove_physics_callback('world_model_updater')
             except Exception as exc:
-                failure = exc
+                failures.append(exc)
         resources = [self._semantic_worker, self.spatial_mapping, self.robot_filter,
                      self.pool, *reversed(self._owned_cameras), self.updater]
         for resource in resources:
@@ -271,6 +271,9 @@ class ObservationRuntime:
                 try:
                     resource.close()
                 except Exception as exc:
-                    failure = failure or exc
-        if failure is not None:
-            raise failure
+                    failures.append(exc)
+        if failures:
+            first, *remaining = failures
+            for error in remaining:
+                first.add_note(f'Additional observation cleanup failure: {error}')
+            raise first
