@@ -29,6 +29,13 @@ Omitting the entire section selects the default GT map. The shipped camera demos
 robot-filtered RGB-D mapping and inherit their semantic camera paths.
 For semantic GT, set `[world].provider = "ground_truth"` in a copy of the playground profile.
 Either select ground-truth mapping too, or supply explicit mapping camera paths for RGB-D.
+
+The provider keeps the lowercased `object_id` custom data or prim name as the object ID. An explicit
+`class_name` on that object takes precedence. Otherwise USD Cube, Sphere and Cylinder schemas
+publish `cube`, `sphere` and `cylinder`. An Xform can wrap one geometric prim, including through a
+composed reference. Untagged meshes, empty wrappers and wrappers with multiple geometric prims
+publish `unknown`. The playground's five-centimetre cube is a USD Mesh with an explicit `cube` class.
+
 For a one-camera multiview trial, copy the multiview profile and keep one existing path in `[multi_view].camera_prim_paths`. A singleton still runs the multiview algorithm and
 requires a distinct exposure for each update.
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import time
 from typing import TYPE_CHECKING
 
@@ -50,11 +49,20 @@ class IsaacGroundTruthProvider:
         return str(custom.get("object_id", prim.GetName())).lower()
 
     @staticmethod
-    def _class_name(prim: Usd.Prim, object_id: str) -> str:
+    def _class_name(prim: Usd.Prim) -> str:
         custom = prim.GetCustomData()
         if "class_name" in custom:
             return str(custom["class_name"])
-        return re.sub(r"_\d+$", "", object_id)
+        if prim.IsA(UsdGeom.Xform):
+            shapes = (child for child in Usd.PrimRange(prim, Usd.TraverseInstanceProxies())
+                      if child.IsA(UsdGeom.Gprim))
+            prim = next(shapes, None)
+            if prim is None or next(shapes, None) is not None:
+                return "unknown"
+        for schema, name in ((UsdGeom.Cube, "cube"), (UsdGeom.Sphere, "sphere"), (UsdGeom.Cylinder, "cylinder")):
+            if prim.IsA(schema):
+                return name
+        return "unknown"
 
     @staticmethod
     def _pose(prim: Usd.Prim) -> Pose:
@@ -124,7 +132,7 @@ class IsaacGroundTruthProvider:
             object_id = self._object_id(prim)
             cfg = self.object_configs.get(object_id)
 
-            class_name = self._class_name(prim, object_id)
+            class_name = self._class_name(prim)
             pose = self._pose(prim)
             size = self._size(prim, cfg)
             observations.append(

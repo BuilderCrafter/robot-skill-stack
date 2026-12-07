@@ -140,36 +140,63 @@ class ObservationTests(unittest.TestCase):
 
 
 class GroundTruthContractTests(unittest.TestCase):
-    def test_actual_adapter_produces_normalized_batches_and_surfaces_source_failure(self):
+    def test_schema_classes_and_metadata_preserve_worldmodel_identity_and_source_health(self):
         import importlib.util
         from pathlib import Path
         from types import ModuleType
         import sys
         # Only USD access is doubled; observe, ID/config mapping and geometry are production code.
         stage = NS(GetPrimAtPath=Mock())
-        prim = NS(IsValid=lambda: True, IsActive=lambda: True, GetCustomData=lambda: {},
-                  GetName=lambda: 'cube', GetPath=lambda: NS(pathString='/World/Objects/cube'))
-        root = NS(IsValid=lambda: True, GetChildren=lambda: [prim])
+        def prim(name, kind, children=(), **custom):
+            return NS(IsValid=lambda: True, IsActive=lambda: True, GetCustomData=lambda: custom,
+                      IsA=lambda schema: kind == schema or schema == 'Gprim' and kind != 'Xform',
+                      GetName=lambda: name, GetPath=lambda: NS(pathString='/World/Objects/'+name),
+                      GetChildren=lambda: children)
+
+        def descend(node, predicate):
+            yield node
+            for child in node.GetChildren():
+                yield from descend(child, predicate)
+
+        objects = [
+            prim('Square', 'Cube'), prim('RandomObject_17', 'Cube'), prim('Ball', 'Sphere'),
+            prim('Cube', 'Sphere'), prim('MyCylinder', 'Cylinder'), prim('sphere', 'Mesh'),
+            prim('Tagged', 'Mesh', class_name='box', object_id='Kept_17'),
+            prim('Override', 'Cube', class_name='sphere'),
+            prim('Wrapped', 'Xform', [prim('Container', 'Xform', [prim('Shape', 'Cylinder')])]),
+            prim('Group', 'Xform', [prim('A', 'Cube'), prim('B', 'Mesh')]), prim('Empty', 'Xform'),
+        ]
+        root = NS(IsValid=lambda: True, GetChildren=lambda: objects)
         stage.GetPrimAtPath.return_value = root
         omni, usd, pxr = ModuleType('omni'), ModuleType('omni.usd'), ModuleType('pxr')
         usd.get_context = lambda: NS(get_stage=lambda: stage)
         omni.usd = usd
-        pxr.Usd = NS(TimeCode=NS(Default=lambda: None))
-        pxr.UsdGeom = NS(BBoxCache=Mock(), Tokens=NS(default_='default'))
+        pxr.Usd = NS(TimeCode=NS(Default=lambda: None), PrimRange=descend, TraverseInstanceProxies=lambda: True)
+        pxr.UsdGeom = NS(BBoxCache=Mock(), Tokens=NS(default_='default'), Xform='Xform',
+                         Gprim='Gprim', Cube='Cube', Sphere='Sphere', Cylinder='Cylinder')
         path = Path(__file__).resolve().parents[2]/'robot_skill_stack/integrations/isaac/world/ground_truth_provider.py'
         spec = importlib.util.spec_from_file_location('ground_truth_contract', path)
         module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'omni': omni, 'omni.usd': usd, 'pxr': pxr}):
             spec.loader.exec_module(module)
-            provider = module.IsaacGroundTruthProvider('/World/Objects',
-                       {'cube': NS(size=np.array([.05]*3), graspable=True)})
+            provider = module.IsaacGroundTruthProvider('/World/Objects', {
+                module.IsaacGroundTruthProvider._object_id(p): NS(size=np.array([.05]*3), graspable=True)
+                for p in objects})
             provider._pose = lambda prim: Pose([.45, 0, .025], [1, 0, 0, 0])
             model = WorldModel()
             updater = WorldModelUpdater(model, provider)
             batch = provider.observe()
             self.assertIsInstance(batch, ObservationBatch)
-            self.assertEqual(batch.observations[0].geometry.shape.value, 'cube')
+            expected = {'square':'cube', 'randomobject_17':'cube', 'ball':'sphere', 'cube':'sphere',
+                        'mycylinder':'cylinder', 'sphere':'unknown', 'kept_17':'box', 'override':'sphere',
+                        'wrapped':'cylinder', 'group':'unknown', 'empty':'unknown'}
+            self.assertEqual({o.object_id:o.class_name for o in batch.observations}, expected)
+            self.assertEqual({o.object_id:o.geometry.shape.value for o in batch.observations},
+                             {k:'cube' if v == 'box' else v for k,v in expected.items()})
             updater.update()
+            existing = model.require('cube')
+            updater.update()
+            self.assertIs(model.require('cube'), existing)
             self.assertTrue(model.require('cube').visible)
             root.GetChildren = lambda: []
             updater.update()
