@@ -9,6 +9,7 @@ import numpy as np
 
 from robot_skill_stack.world.spatial_mapping import SpatialMappingConfig
 from robot_skill_stack.world.perception.config import PerceptionConfig, MultiViewConfig
+from robot_skill_stack.visualization.config import VisualizationConfig
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class SceneConfig:
     multi_view: MultiViewConfig = field(default_factory=MultiViewConfig)
     spatial_mapping: SpatialMappingConfig = field(default_factory=SpatialMappingConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
+    visualization: VisualizationConfig = field(default_factory=VisualizationConfig)
 
     def __post_init__(self):
         if (self.motion.strategy == 'global' and self.spatial_mapping.source == 'rgbd'
@@ -140,7 +142,7 @@ def load_scene_config(path: str | Path) -> SceneConfig:
     with Path(path).open('rb') as stream:
         data = tomllib.load(stream)
     unknown = set(data)-{'robot', 'world', 'scene', 'perception', 'ground_truth',
-                        'multi_view', 'spatial_mapping', 'motion'}
+                        'multi_view', 'spatial_mapping', 'motion', 'visualization'}
     if unknown:
         raise ValueError(f'Unsupported configuration sections: {sorted(unknown)}')
     try:
@@ -153,6 +155,7 @@ def load_scene_config(path: str | Path) -> SceneConfig:
             MultiViewConfig(**data.get('multi_view', {})),
             SpatialMappingConfig(**data.get('spatial_mapping', {})),
             MotionConfig(**data.get('motion', {})),
+            VisualizationConfig.from_table(data.get('visualization', {})),
         )
     except (KeyError, TypeError) as exc:
         raise ValueError(f'Invalid scene configuration: {exc}') from exc

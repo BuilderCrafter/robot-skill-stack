@@ -11,6 +11,7 @@ GENERIC = [
     PACKAGE / "common",
     PACKAGE / "runtime",
     PACKAGE / "world",
+    PACKAGE / "visualization",
     PACKAGE / "manipulation",
     PACKAGE / "orchestration",
 ]

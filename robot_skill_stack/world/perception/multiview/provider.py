@@ -44,6 +44,7 @@ class MultiViewInput:
     """Immutable synchronized frames and their oldest acquisition timestamp."""
     frames: tuple[DepthFrame, ...]
     timestamp: float
+    fused_preview_period: float | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class MultiViewResult:
     """Fused object detections retaining their original observation time."""
     timestamp: float
     detections: tuple[Detection, ...]
+    fused_cloud: np.ndarray | None = None
 
 
 class MultiViewProcessor:
@@ -59,6 +61,7 @@ class MultiViewProcessor:
         self.scene = deepcopy(scene)
         self.voxel_size, self.stride, self.max_points = voxel_size, stride, max_points
         self.fitter = SurfaceFitter()
+        self._next_fused_preview = 0.
 
     def compute(self, prepared: MultiViewInput) -> MultiViewResult:
         """Fuse depth clouds, discover clusters, fit shapes, and assess geometry."""
@@ -108,7 +111,12 @@ class MultiViewProcessor:
                         fit.size = abs(rotation) @ geometry.box_size
                 views = tuple(frame.camera_id for frame, cloud in zip(frames, view_clouds) if len(cloud) >= 5)
                 detections.append(Detection(fit, cluster, views))
-        return MultiViewResult(prepared.timestamp, tuple(detections))
+        # Sample completed computations so replacing a pending job cannot lose the only preview request.
+        preview = None
+        if prepared.fused_preview_period is not None and prepared.timestamp >= self._next_fused_preview:
+            preview = fused
+            self._next_fused_preview = prepared.timestamp + prepared.fused_preview_period
+        return MultiViewResult(prepared.timestamp, tuple(detections), preview)
 
 
 class MultiViewProvider:

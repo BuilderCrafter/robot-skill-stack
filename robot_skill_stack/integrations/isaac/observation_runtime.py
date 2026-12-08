@@ -1,4 +1,5 @@
 """Isaac ownership of semantic observations and spatial mapping."""
+from dataclasses import replace
 import threading
 import time
 
@@ -17,6 +18,7 @@ class ObservationRuntime:
         self.world, self.config, self.updater = world, config, updater
         self.spatial_mapping: MappingService | None = None
         self.pool = self.robot_filter = self._semantic_worker = None
+        self.showcase = None
         self._owned_cameras = []
         self._owner = threading.get_ident()
         self._subscription = self._timeline_subscription = None
@@ -44,6 +46,8 @@ class ObservationRuntime:
             raise RuntimeError(f'Cannot start a {self._state} observation runtime')
         self._state = 'started'
         await self._prepare_sources(app)
+        if self.config.visualization.enabled and self._playing:
+            self._start_showcase()
         if self._physics is not None:
             self.updater.update()
             self._physics.add_physics_callback('world_model_updater', self._on_physics)
@@ -108,6 +112,11 @@ class ObservationRuntime:
         except Exception as exc:
             self.updater.health.error = f'{type(exc).__name__}: {exc}'
 
+    def _start_showcase(self):
+        from robot_skill_stack.visualization.runtime import Showcase
+        self.showcase = Showcase.start(self.config.visualization, self.config.world.provider,
+            self.config.semantic_camera_paths, self.config.mapping_settings.source == 'rgbd')
+
     def _on_timeline(self, event) -> None:
         if self._state == 'closed':
             return
@@ -121,6 +130,11 @@ class ObservationRuntime:
         if playing == self._playing:
             return
         self._playing = playing
+        if self.showcase is not None:
+            self.showcase.close()
+            self.showcase = None
+        if playing and self.config.visualization.enabled:
+            self._start_showcase()
         self._simulation_time = None
         self._semantic_due = self._mapping_due = 0.
         if self._semantic_worker is not None:
@@ -200,8 +214,14 @@ class ObservationRuntime:
                                      simulation_time=self._simulation_time)
             if frames is None:
                 return
+            if self.showcase is not None:
+                self.showcase.frames(frames)
             prepared = self.updater.provider.acquire(frames=frames)
             if prepared is not None:
+                if self.showcase is not None:
+                    period = self.showcase.fused_preview_period()
+                    if period is not None:
+                        prepared = replace(prepared, fused_preview_period=period)
                 revision = self.updater.world_model.observation_context().revision
                 self._semantic_worker.submit(prepared, tag=revision)
         except Exception as exc:
@@ -224,6 +244,8 @@ class ObservationRuntime:
         try:
             batch = self.updater.provider.associate(result, context=self.updater.world_model.observation_context())
             self.updater.publish(batch, context_revision=revision)
+            if self.showcase is not None and self.updater.health.last_frame_at == result.timestamp:
+                self.showcase.result(result)
         except Exception as exc:
             self.updater.note_failure(exc)
 
@@ -242,6 +264,8 @@ class ObservationRuntime:
                 if frames is None:
                     service.note_no_frame()
                     return
+                if self.showcase is not None:
+                    self.showcase.frames(frames, mapping=True)
                 if self.robot_filter is not None and self._filter_needs_resume:
                     self.robot_filter.rebind_after_play()
                     self._filter_needs_resume = False
@@ -264,7 +288,7 @@ class ObservationRuntime:
                 self._physics.remove_physics_callback('world_model_updater')
             except Exception as exc:
                 failures.append(exc)
-        resources = [self._semantic_worker, self.spatial_mapping, self.robot_filter,
+        resources = [self.showcase, self._semantic_worker, self.spatial_mapping, self.robot_filter,
                      self.pool, *reversed(self._owned_cameras), self.updater]
         for resource in resources:
             if resource is not None:
