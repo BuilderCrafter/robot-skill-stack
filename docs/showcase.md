@@ -6,7 +6,9 @@ On the `showcase` branch, run this command once from the repository root in the 
 ./scripts/install_showcase_viewers.sh
 ```
 
-Launch the existing extension with `./run_isaac_sim.sh`, open the stage, select **Scene Profile**, then press **Initialize Runtime**. With the timeline playing, each window opens when it has displayable data. Restart Isaac before switching a ready runtime to another profile. The windows use the current desktop and can be viewed through AnyDesk.
+Launch the extension with `./run_isaac_sim.sh`, open the stage, select **Scene Profile**, then press **Initialize Runtime**. With the timeline playing, each viewer opens on the current desktop when it has data and can be viewed through AnyDesk.
+
+To switch profiles on the same stage and robot, finish the active skill, release any held object and press **Shutdown Runtime**. The viewers and workers close. Select another compatible profile or edit the current TOML on disk, then press **Initialize Runtime**. The new session uses the visualization settings from that file.
 
 | Demonstration | Isaac stage | TOML profile | Automatic viewers | Suggested action |
 |---|---|---|---|---|
