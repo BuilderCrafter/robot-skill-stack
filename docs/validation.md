@@ -39,6 +39,17 @@ released the owned workers, cameras and callbacks after release. The timeline ke
 the log contained no PhysX invalidated-view warning. The local native receipt is
 `outputs/runtime-shutdown-classification-20261208/main-final/receipt.json`.
 
+## Ground-truth dimensions of the rotated Square
+
+On the university workstation, the 55 mm `Square` at 25° in `multiview_perception_final.usda`
+previously supplied a 73.091 mm grasp width and 4.611° yaw. After correction the grasp width was
+55 mm, the yaw was 25°, and the world bounds were 73.091 × 73.091 × 55 mm. The unchanged planner
+accepted the original scene at 0°, 25°, 45° and 90°. The shipped Square has no collider or rigid body,
+so the 25° Pick reached execution and reported a lost grasp. In a session-only physics control the
+same Square lifted 91.2 mm. The original playground mesh cube lifted 92.1 mm.
+Run the native schema regression with `./run_isaac_python.sh tests/isaac/test_ground_truth_dimensions.py`.
+The local before/after and Pick receipts are under `outputs/gt-rotated-dimensions-20261208/`.
+
 ## Mandatory mapping and placement
 
 The feature based on `9f59b5cfb193c749f79f08574dbd7589bbba4dc8` was tested on the same Isaac

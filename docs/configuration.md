@@ -37,6 +37,13 @@ publish `cube`, `sphere` and `cylinder`. An Xform can wrap one geometric prim, i
 composed reference. Untagged meshes, empty wrappers and wrappers with multiple geometric prims
 publish `unknown`. The playground's five-centimetre cube is a USD Mesh with an explicit `cube` class.
 
+For ground truth, `WorldObject.size` gives world-aligned spans in metres. Box dimensions in
+`geometry.box_size` follow the box axes at its published yaw, normalized to [0°, 90°).
+An optional `[ground_truth.objects.<id>].size` supplies physical XYZ dimensions along the
+geometric prim's axes in metres, including scale. A single wrapped primitive uses its composed
+world transform. Spheres require equal diameters and cylinders require equal radial diameters.
+Sheared or otherwise unrepresentable shapes retain their semantic class and publish unknown grasp geometry.
+
 For a one-camera multiview trial, copy the multiview profile and keep one existing path in `[multi_view].camera_prim_paths`. A singleton still runs the multiview algorithm and
 requires a distinct exposure for each update.
 
