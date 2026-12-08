@@ -35,7 +35,7 @@ press **Initialize Runtime** again.
 | Playground | [Stage](scenes/playground.usd) · [Profile](config/scenes/playground.toml) | Select the visible cube, press **Pick**, then **Home**. Enter a free **Target XYZ** for the cube's center in world meters, press **Place**, then **Home**. |
 | Multiview perception | [Stage](scenes/multiview_perception_final.usda) · [Profile](config/scenes/multiview_perception_final.toml) | Inspect the tracked IDs and measured shapes of two boxes and two spheres seen by the two cameras. |
 
-On the `showcase` branch, three scene profiles can show cameras, semantic perception, spatial mapping and Place decisions alongside Isaac. [Install the viewers and select a demonstration](docs/showcase.md)
+On the `showcase` branch, four scene profiles can show cameras, semantic perception, spatial mapping, Place decisions and planned global tool paths alongside Isaac. [Install the viewers and select a demonstration](docs/showcase.md)
 
 ## Validation
 

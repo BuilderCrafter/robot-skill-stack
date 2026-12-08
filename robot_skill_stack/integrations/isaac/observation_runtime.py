@@ -116,7 +116,8 @@ class ObservationRuntime:
     def _start_showcase(self):
         from robot_skill_stack.visualization.runtime import Showcase
         self.showcase = Showcase.start(self.config.visualization, self.config.world.provider,
-            self.config.semantic_camera_paths, self.config.mapping_settings.source == 'rgbd', self._extract_obstacles)
+            self.config.semantic_camera_paths, self.config.mapping_settings.source == 'rgbd', self._extract_obstacles,
+            global_motion=self.config.motion.strategy == 'global')
 
     def _on_timeline(self, event) -> None:
         if self._state == 'closed':

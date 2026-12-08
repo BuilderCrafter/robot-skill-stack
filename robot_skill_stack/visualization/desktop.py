@@ -147,7 +147,7 @@ class PerceptionWindow(GeometryWindow):
 
 
 class MappingWindow(GeometryWindow):
-    title = 'Showcase - spatial mapping and placement'
+    title = 'Showcase - mapping, placement and planned motion'
 
     def __init__(self):
         super().__init__()

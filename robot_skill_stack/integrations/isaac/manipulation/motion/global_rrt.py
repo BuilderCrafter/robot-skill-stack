@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import logging
 import math
 import threading
 import time
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
     from isaacsim.core.utils.types import ArticulationAction
     from robot_skill_stack.world.spatial_mapping import MappingReadView, MappingService, ObstacleBox
     from ..franka_backend import IsaacFrankaBackend
+
+    PathPublisher = Callable[[MappingReadView, Callable[[], np.ndarray]], None]
 
 
 def _action(**kwargs) -> ArticulationAction:
@@ -54,6 +57,8 @@ class GlobalRrtStrategy:
         self.seed, self.max_iterations = seed, max_iterations
         self._mapping_source_provider = mapping_source_provider
         self._planner_factory = planner_factory
+        # Starting a request clears the prior display and optionally returns a publisher.
+        self.begin_path_preview: Callable[[], PathPublisher | None] | None = None
         self._action, self._clock = action_factory, clock
         self._owner, self._closed, self._epoch = threading.get_ident(), False, 0
         self._active_planner: LulaGlobalPlanner | None = None
@@ -182,6 +187,12 @@ class GlobalRrtStrategy:
         self._assert_owner()
         backend = self._backend
         self._details, self.last_plan_trace = {}, {}
+        preview = None
+        if self.begin_path_preview is not None:
+            try:
+                preview = self.begin_path_preview()
+            except Exception:
+                logging.getLogger(__name__).exception('Could not start planned-path preview')
         epoch = self._epoch
         planner = last_action = cancelled = None
         stop_at_measured_configuration = False
@@ -242,7 +253,8 @@ class GlobalRrtStrategy:
                     or np.max(np.abs(np.asarray(backend.robot.get_joint_positions())[indices]-start_q)) > .005):
                 raise PlanningFailure("start_changed", "Robot or simulation state changed while building the static plan.")
             duration = float(plan.duration)
-            if duration == 0. and plan.diagnostics.get("already_at_goal", False):
+            at_goal = duration == 0. and plan.diagnostics.get("already_at_goal", False)
+            if at_goal:
                 current = backend.get_end_effector_pose()
                 position_error = float(np.linalg.norm(current.position-target.position))
                 orientation_error = backend._quat_error(current.orientation, target.orientation)
@@ -250,11 +262,17 @@ class GlobalRrtStrategy:
                     orientation_error_rad=orientation_error, trajectory_duration_seconds=0.)
                 if position_error > pos_tol or orientation_error > ori_tol:
                     raise PlanningFailure("final_pose_failure", "No-motion plan failed the actual full-pose check.")
+            elif not math.isfinite(duration) or duration <= 0 or duration > 120.:
+                raise PlanningFailure("trajectory_generation_failure", "Trajectory duration is invalid or exceeds the bounded execution window.")
+            if preview is not None:
+                try:
+                    preview(self.last_plan_trace['mapping'], lambda: planner.preview_positions(plan))
+                except Exception:
+                    logging.getLogger(__name__).exception('Could not display validated global path')
+            if at_goal:
                 self._state = "succeeded"
                 result = BackendResult(True, "Robot already satisfies the validated full pose.")
                 return result
-            if not math.isfinite(duration) or duration <= 0 or duration > 120.:
-                raise PlanningFailure("trajectory_generation_failure", "Trajectory duration is invalid or exceeds the bounded execution window.")
             self._details["trajectory_duration_seconds"] = duration
             self._state = "executing"
             wall_start = self._clock()

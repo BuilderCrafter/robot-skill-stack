@@ -174,6 +174,62 @@ class LulaGlobalTests(unittest.TestCase):
         np.testing.assert_allclose(positions, np.outer(times / 2., result.route[-1]))
         self.assertEqual(result.diagnostics['trajectory_validation_samples'], len(times))
 
+    def test_preview_samples_accepted_timed_curve_in_world_meters(self):
+        fixture = self.fixture()
+        sdk = fixture.sdk
+        # Simulate the SDK's world-stage FK with a rotated base and centimeter stage units.
+        base = np.array([10., 20., 0.])
+        orientation = np.array([np.sqrt(.5), 0., 0., np.sqrt(.5)])
+        fixture.backend.robot.get_world_pose = lambda: (base, orientation)
+        sdk.RRT._meters_per_unit = .01
+        order = tuple(reversed(NAMES))
+        sdk.RRT.get_active_joints = sdk.Generator.get_active_joints = sdk.Kinematics.get_joint_names = lambda self: order
+        calls = []
+
+        def set_base(solver, p, quat):
+            solver.base, solver.rotation = p.copy(), quat_matrix(quat)
+
+        def fk(solver, frame, q):
+            if frame == fixture.model.base_link:
+                return solver.base, solver.rotation
+            calls.append((frame, q.copy()))
+            local = np.array([.3 + q[0], q[1], .4])
+            return solver.base + solver.rotation @ local / .01, np.eye(3)
+
+        sdk.Kinematics.set_robot_base_pose = set_base
+        sdk.Kinematics.compute_forward_kinematics = fk
+        generate = sdk.Generator.compute_c_space_trajectory
+
+        def curved_trajectory(generator, route):
+            trajectory = generate(generator, route)
+            trajectory.start_time, trajectory.end_time = 4., 6.
+            targets = trajectory.get_joint_targets
+
+            def sample(t):
+                q, qd = targets(t - 4.)
+                q[1] = .04 * np.sin(np.pi * (t - 4.) / 2.)
+                return q, qd
+
+            trajectory.get_joint_targets = sample
+            return trajectory
+
+        sdk.Generator.compute_c_space_trajectory = curved_trajectory
+        fixture.target = Pose([10., 70., 40.], [1., 0., 0., 0.])
+        planner, plan = self.plan(fixture)
+        self.assertEqual(plan.joint_names, order)
+        calls.clear()
+        points = planner.preview_positions(plan)
+        phase = np.linspace(0., 1., 64)
+        expected = np.column_stack((.1 - .04 * np.sin(np.pi * phase), .5 + .2 * phase, np.full(64, .4)))
+        np.testing.assert_allclose(points, expected)
+        self.assertEqual([frame for frame, q in calls], [fixture.backend.end_effector_frame] * 64)
+        self.assertEqual(sum(event[0] == 'kinematics_config' for event in fixture.events), 1)
+        self.assertEqual(sum(event[0] == 'rrt_call' for event in fixture.events), 1)
+
+        at_goal = planner.plan(Pose([10., 50., 40.], [1., 0., 0., 0.]), np.zeros(7), (), .025, .1)
+        self.assertIsNone(at_goal.trajectory)
+        np.testing.assert_allclose(planner.preview_positions(at_goal), expected[:1])
+
     def test_colliding_start_never_searches_or_generates_trajectory(self):
         fixture=self.fixture(collision=lambda q:True)
         with self.assertRaises(PlanningFailure) as caught:self.plan(fixture)

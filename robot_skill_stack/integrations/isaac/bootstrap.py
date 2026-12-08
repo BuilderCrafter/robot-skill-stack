@@ -133,6 +133,14 @@ async def _build_runtime(
         mapping_source_provider = lambda: observations.spatial_mapping
         backend, gripper = create_backend(world, robot, config.robot,
             motion=config.motion, mapping_source_provider=mapping_source_provider)
+        if (config.motion.strategy == 'global' and config.visualization.enabled
+                and config.visualization.motion.planned_path):
+            def begin_path_preview():
+                if observations.showcase is not None:
+                    return observations.showcase.begin_path(observations.spatial_mapping)
+
+            backend.motion_strategy.begin_path_preview = begin_path_preview
+
         planner = SimplePrimitiveGraspPlanner(
             gripper=gripper,
             support_plane_z=config.scene.support_plane_z,

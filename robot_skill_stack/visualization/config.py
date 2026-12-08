@@ -26,12 +26,18 @@ class MappingOptions:
 
 
 @dataclass(frozen=True)
+class MotionOptions:
+    planned_path: bool = False
+
+
+@dataclass(frozen=True)
 class VisualizationConfig:
     enabled: bool = False
     update_hz: float = 2.0
     camera: CameraOptions = CameraOptions()
     perception: PerceptionOptions = PerceptionOptions()
     mapping: MappingOptions = MappingOptions()
+    motion: MotionOptions = MotionOptions()
 
     @classmethod
     def from_table(cls, table):
@@ -42,6 +48,7 @@ class VisualizationConfig:
             camera=CameraOptions(**table.pop('camera', {})),
             perception=PerceptionOptions(**table.pop('perception', {})),
             mapping=MappingOptions(**table.pop('mapping', {})),
+            motion=MotionOptions(**table.pop('motion', {})),
             **table,
         )
         if type(config.enabled) is not bool:
@@ -52,12 +59,12 @@ class VisualizationConfig:
             or config.update_hz <= 0
         ):
             raise ValueError('visualization.update_hz must be finite and positive')
-        for options in (config.camera, config.perception, config.mapping):
+        for options in (config.camera, config.perception, config.mapping, config.motion):
             if any(type(getattr(options, f.name)) is not bool for f in fields(options)):
                 raise ValueError('Visualization channel switches must be booleans')
         return config
 
-    def viewers(self, provider, has_mapping_cameras, extracts_boxes=False):
+    def viewers(self, provider, has_mapping_cameras, extracts_boxes=False, global_motion=False):
         if not self.enabled:
             return ()
         v1 = provider == 'perception'
@@ -77,6 +84,7 @@ class VisualizationConfig:
             self.mapping.occupied_voxels
             or self.mapping.placement_candidates
             or (self.mapping.obstacle_boxes and extracts_boxes)
+            or (global_motion and self.motion.planned_path)
         ):
             names.append('mapping')
         return tuple(names)

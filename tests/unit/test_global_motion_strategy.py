@@ -2,7 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -199,6 +199,87 @@ class GlobalMotionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(np.allclose(self.backend.robot.actions[-1].joint_positions, .1))
         self.assertAlmostEqual(result.details["execution_sim_seconds"], 1.35)
         self.assertEqual(self.planner.calls[0][0].orientation.tolist(), [1., 0, 0, 0])
+
+    async def test_preview_is_optional_and_cannot_change_commands(self):
+        expected = None
+        for mode in ('disabled', 'enabled', 'closed', 'sampling_failure', 'viewer_failure'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                def sample(plan):
+                    self.assertFalse(self.backend.robot.actions)
+                    if mode == 'sampling_failure':
+                        raise ValueError('bad FK')
+                    return np.zeros((2, 3))
+
+                self.planner.preview_positions = Mock(side_effect=sample)
+                def publish(view, sample_positions):
+                    self.assertIs(view, self.source.snapshot())
+                    sample_positions()
+                    if mode == 'viewer_failure':
+                        raise OSError('closed')
+
+                if mode != 'disabled':
+                    self.strategy.begin_path_preview = lambda: None if mode == 'closed' else publish
+                if mode.endswith('failure'):
+                    with self.assertLogs(level='ERROR'):
+                        result = await self.strategy.move_to_pose_async(self.target)
+                else:
+                    result = await self.strategy.move_to_pose_async(self.target)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(len(self.planner.calls), 1)
+                self.assertEqual(self.planner.preview_positions.call_count, int(mode not in ('disabled', 'closed')))
+                actions = [(a.joint_indices, a.joint_positions, a.joint_velocities) for a in self.backend.robot.actions]
+                if expected is None:
+                    expected = actions
+                else:
+                    np.testing.assert_array_equal(actions, expected)
+
+    async def test_preview_begins_on_request_but_only_publishes_after_start_and_pose_checks(self):
+        publish = Mock()
+        self.strategy.begin_path_preview = Mock(return_value=publish)
+        self.planner.no_motion = True
+        self.planner.preview_positions = Mock(return_value=np.zeros((1, 3)))
+        result = await self.strategy.move_to_pose_async(self.backend.get_end_effector_pose())
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(self.backend.robot.actions, [])
+
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertEqual(result.details['failure_code'], 'final_pose_failure')
+        plan = self.planner.plan
+        def change_start(*args, **kwargs):
+            result = plan(*args, **kwargs)
+            self.backend.robot.q[2] += .02
+            return result
+        self.planner.plan = change_start
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertEqual(result.details['failure_code'], 'start_changed')
+        self.assertEqual(self.strategy.begin_path_preview.call_count, 3)
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(self.backend.robot.actions, [])
+
+    async def test_execution_failure_keeps_planned_path_until_next_rejected_request(self):
+        from robot_skill_stack.visualization.config import MappingOptions, MotionOptions, VisualizationConfig
+        from robot_skill_stack.visualization.runtime import Showcase
+
+        self.source.snapshot().revision = 1
+        config = VisualizationConfig(enabled=True, motion=MotionOptions(True),
+                                     mapping=MappingOptions(False, False, False))
+        viewer = Mock(active=True)
+        ui = Showcase(config, 'ground_truth', (), {'mapping': viewer})
+        self.strategy.begin_path_preview = lambda: ui.begin_path(self.source)
+        xyz = np.array([[0., 0., 0.], self.target.position])
+        self.planner.preview_positions = Mock(return_value=xyz)
+        self.backend.robot.follow = False
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertEqual(result.details['failure_code'], 'final_pose_failure')
+        np.testing.assert_array_equal(viewer.offer.call_args.args[0]()["path"]["xyz"], xyz)
+
+        self.planner.error = PlanningFailure('invalid_goal', 'goal in collision')
+        result = await self.strategy.move_to_pose_async(self.target)
+        self.assertEqual(result.details['failure_code'], 'invalid_goal')
+        self.assertIsNone(viewer.offer.call_args.args[0]()["path"])
+        self.planner.preview_positions.assert_called_once()
 
     async def test_payload_or_uncertain_grasp_rejected_without_planning(self):
         for state in (GripperState.HELD, GripperState.UNCERTAIN):

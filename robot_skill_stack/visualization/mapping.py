@@ -1,4 +1,4 @@
-"""Desktop previews of published occupancy, extracted cuboids and actual Place decisions."""
+"""Desktop previews of published occupancy, extracted cuboids, actual Place decisions and planned tool paths."""
 
 from itertools import product
 import logging
@@ -47,7 +47,7 @@ def placement_marker(generation, target, result):
     )
 
 
-def mapping_packet(generation, view, valid_until, options, marker, bounds=None):
+def mapping_packet(generation, view, valid_until, options, marker, bounds=None, path=None):
     """Prepare a complete replacement on the bounded sender, using only enabled products."""
     packet = dict(
         generation=generation,
@@ -59,6 +59,7 @@ def mapping_packet(generation, view, valid_until, options, marker, bounds=None):
         boxes=None,
         boxes_until=valid_until,
         placement=marker,
+        path=path,
     )
     if view is None:
         return packet
@@ -134,4 +135,20 @@ def mapping_geometries(o3d, packet, now):
         if marker['lower'] is not None and marker['upper'] is not None:
             lower, upper = np.asarray(marker['lower']), np.asarray(marker['upper'])
             geometries.append(_lines(o3d, (lower + CORNERS * (upper - lower))[None, ...], color))
+    path = packet['path']
+    if path is not None:
+        xyz = path['xyz']
+        if len(xyz) > 1:
+            edges = np.column_stack((np.arange(len(xyz) - 1), np.arange(1, len(xyz))))
+            line = o3d.geometry.LineSet(o3d.utility.Vector3dVector(xyz), o3d.utility.Vector2iVector(edges))
+            line.paint_uniform_color((1.0, 0.12, 0.88))
+            geometries.append(line)
+        endpoints = [(xyz[0], (0.96, 0.96, 0.96))]
+        if len(xyz) > 1:
+            endpoints.append((xyz[-1], (0.10, 1.0, 1.0)))
+        for position, color in endpoints:
+            dot = o3d.geometry.TriangleMesh.create_sphere(radius=0.009, resolution=8)
+            dot.translate(position)
+            dot.paint_uniform_color(color)
+            geometries.append(dot)
     return geometries, next_expiry

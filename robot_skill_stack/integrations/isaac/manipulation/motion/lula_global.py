@@ -116,7 +116,7 @@ class LulaGlobalPlanner:
         self._sdk, self._owner, self._closed = _sdk, threading.get_ident(), False
         self._planner: RRT | None = None
         self._generator: LulaCSpaceTrajectoryGenerator | None = None
-        self._inspector = None
+        self._inspector = self._solver = None
         self._handles: list[object] = []
         self._last_diagnostics: dict = {}
         self._config: dict | None = None
@@ -157,6 +157,21 @@ class LulaGlobalPlanner:
             raise PlanningFailure('joint_mapping_failed', 'Installed Franka RRT must expose seven distinct arm joints')
         return names
 
+    def preview_positions(self, plan: LulaPlanResult) -> np.ndarray:
+        """Sample the accepted tool path on Kit using the planner's configured world-frame FK."""
+        self._assert_owner()
+        trajectory = plan.trajectory
+        if trajectory is None:  # Validated already-at-goal request.
+            joints = plan.route[:1]
+        else:
+            count = min(64, plan.diagnostics['trajectory_validation_samples'])
+            times = np.linspace(trajectory.start_time, trajectory.end_time, count)
+            joints = (trajectory.get_joint_targets(float(t))[0] for t in times)
+        frame = self.backend.end_effector_frame
+        # The solver already applies the planned base pose and returns stage units.
+        positions = [self._solver.compute_forward_kinematics(frame, q)[0] for q in joints]
+        return np.asarray(positions).reshape(len(positions), 3) * self._planner._meters_per_unit
+
     def clear(self) -> None:
         self._assert_owner()
         errors = []
@@ -166,7 +181,7 @@ class LulaGlobalPlanner:
             except Exception as error:
                 errors.append(error)
         self._handles.clear()
-        self._inspector = self._generator = self._planner = None
+        self._inspector = self._generator = self._planner = self._solver = None
         if errors:
             raise RuntimeError('Failed removing global collision registrations: '+
                                '; '.join(map(str, errors))) from errors[0]
@@ -300,7 +315,7 @@ class LulaGlobalPlanner:
         names = self.joint_names
         config = self._config
         model_files = {key: config[key] for key in ('robot_description_path', 'urdf_path')}
-        solver = self._sdk.Kinematics(**model_files)
+        solver = self._solver = self._sdk.Kinematics(**model_files)
         if tuple(solver.get_joint_names()) != names:
             raise PlanningFailure('joint_mapping_failed', 'IK and RRT joint orders differ')
         position, orientation = self.backend.robot.get_world_pose()

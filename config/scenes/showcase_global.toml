@@ -1,0 +1,42 @@
+# Open scenes/showcase_global.usda. Global motion uses the empty Franka gripper.
+[robot]
+backend = "franka"
+prim_path = "/Franka"
+
+[world]
+provider = "ground_truth"
+update_hz = 5.0
+
+[scene]
+support_plane_z = 0.0
+workspace_min = [-0.3, -0.6, -0.02]
+workspace_max = [1.0, 0.6, 1.12]
+
+[ground_truth]
+objects_root = "/World/ReactiveEvaluation"
+
+[motion]
+strategy = "global"
+rrt_seed = 123456
+rrt_max_iterations = 10000
+
+[spatial_mapping]
+source = "ground_truth"
+obstacle_representation = "occupied"
+bounds_min = [-0.3, -0.6, -0.02]
+bounds_max = [0.85, 0.6, 1.12]
+voxel_size = 0.01
+max_obstacles = 64
+update_hz = 2.0
+
+[visualization]
+enabled = true
+update_hz = 2.0
+
+[visualization.mapping]
+occupied_voxels = true
+obstacle_boxes = true
+placement_candidates = false
+
+[visualization.motion]
+planned_path = true
