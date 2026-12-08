@@ -31,6 +31,7 @@ class ObservationRuntime:
         self._semantic_period = 1/hz if hz else None
         self._elapsed = self._semantic_due = self._mapping_due = 0.
         settings = config.mapping_settings
+        self._extract_obstacles = config.motion.strategy == 'global' or settings.extract_obstacles
         self._mapping_period = 1/(settings.update_hz or 2.)
         self._shared_cameras = (settings.source == 'rgbd' and
             bool(set(config.semantic_camera_paths) & set(settings.camera_prim_paths)))
@@ -84,11 +85,11 @@ class ObservationRuntime:
             self.pool = SharedFramePool(cameras, token_reader=IsaacMultiViewCamera.get_frame_token)
         self.stage = omni.usd.get_context().get_stage()
         options = {}
-        if config.motion.strategy == 'global':
+        if self._extract_obstacles:
             options['obstacle_settings'] = ObstacleExtractionSettings(max_obstacles=settings.max_obstacles,
                 support_plane_z=config.scene.support_plane_z)
-            if settings.obstacle_representation == 'reconstructed':
-                options['reconstruction_scene'] = config.scene
+        if config.motion.strategy == 'global' and settings.obstacle_representation == 'reconstructed':
+            options['reconstruction_scene'] = config.scene
         self.spatial_mapping = MappingService(settings, worker_factory=ProcessWorker, **options)
         if settings.source == 'rgbd' and settings.automatic_robot_filter:
             from .spatial_mapping.robot_filter import IsaacRobotSelfFilter
@@ -115,7 +116,7 @@ class ObservationRuntime:
     def _start_showcase(self):
         from robot_skill_stack.visualization.runtime import Showcase
         self.showcase = Showcase.start(self.config.visualization, self.config.world.provider,
-            self.config.semantic_camera_paths, self.config.mapping_settings.source == 'rgbd')
+            self.config.semantic_camera_paths, self.config.mapping_settings.source == 'rgbd', self._extract_obstacles)
 
     def _on_timeline(self, event) -> None:
         if self._state == 'closed':
@@ -160,6 +161,8 @@ class ObservationRuntime:
                 self._semantic_worker.invalidate()
                 self.updater.note_failure(exc)
             self.spatial_mapping.note_source_failure(exc)
+        if self.showcase is not None:
+            self.showcase.update_mapping(self.spatial_mapping)
 
     def tick(self) -> None:
         """Acquire due inputs before polling, so source failures invalidate older work."""

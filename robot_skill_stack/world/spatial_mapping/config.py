@@ -34,6 +34,7 @@ class SpatialMappingConfig:
     robot_pose_tolerance: float = .01
     max_obstacles: int = 64
     obstacle_representation: str = 'occupied'
+    extract_obstacles: bool = False
 
     def __post_init__(self) -> None:
         """Normalize grid bounds and validate sampling and freshness limits."""
@@ -41,6 +42,8 @@ class SpatialMappingConfig:
             raise ValueError('spatial_mapping source must be ground_truth or rgbd')
         if type(self.automatic_robot_filter) is not bool:
             raise ValueError('spatial_mapping automatic_robot_filter must be true/false')
+        if type(self.extract_obstacles) is not bool:
+            raise ValueError('spatial_mapping.extract_obstacles must be true/false')
         if type(self.max_obstacles) is not int or not 1 <= self.max_obstacles <= 128:
             raise ValueError('spatial_mapping.max_obstacles must be an integer between 1 and 128')
         if self.obstacle_representation not in ('occupied', 'reconstructed'):

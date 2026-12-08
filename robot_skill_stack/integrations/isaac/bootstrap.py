@@ -146,6 +146,15 @@ async def _build_runtime(
         registry.register(HomeSkill(backend, model))
         placement_planner = OccupancyPlacementPlanner(mapping_source_provider)
 
+        if config.visualization.enabled and config.visualization.mapping.placement_candidates:
+            from robot_skill_stack.visualization.mapping import PlacementPreview
+
+            def show_decision(target, result):
+                if observations.showcase is not None:
+                    observations.showcase.placement(observations.spatial_mapping.generation, target, result)
+
+            placement_planner = PlacementPreview(placement_planner, show_decision)
+
         registry.register(PickSkill(backend, model, planner))
         registry.register(PlaceSkill(backend, model, placement_planner))
 

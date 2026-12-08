@@ -30,8 +30,13 @@ class ViewerProcess(BoundedWorker):
             return False
         return True
 
-    def due(self):
-        return self.active and time.monotonic() >= self.next_update
+    def due(self, *, reserve=False):
+        now = time.monotonic()
+        if not self.active or now < self.next_update:
+            return False
+        if reserve:  # Poll a source at the display rate even when its publication is unchanged.
+            self.next_update = now + self.period
+        return True
 
     def offer(self, make_packet):
         self.next_update = time.monotonic() + self.period

@@ -16,7 +16,12 @@ import numpy as np
 
 from robot_skill_stack.integrations.isaac.config import load_scene_config
 from robot_skill_stack.integrations.isaac.observation_runtime import ObservationRuntime
-from robot_skill_stack.visualization.config import CameraOptions, PerceptionOptions, VisualizationConfig
+from robot_skill_stack.visualization.config import (
+    CameraOptions,
+    MappingOptions,
+    PerceptionOptions,
+    VisualizationConfig,
+)
 from robot_skill_stack.visualization.desktop import color_depth, main as desktop_main
 from robot_skill_stack.visualization.packets import (
     CameraSample,
@@ -46,12 +51,17 @@ class ShowcaseTests(unittest.TestCase):
             self.assertEqual(cfg.visualization.viewers(cfg.world.provider, True), ())
         for name in ('showcase_v1', 'showcase_multiview'):
             cfg = load_scene_config(f'config/scenes/{name}.toml')
-            self.assertEqual(cfg.visualization.viewers(cfg.world.provider, True), ('camera', 'perception'))
+            self.assertEqual(
+                cfg.visualization.viewers(cfg.world.provider, True), ('camera', 'perception', 'mapping')
+            )
         config = VisualizationConfig(enabled=True)
-        self.assertEqual(config.viewers('ground_truth', True), ('camera',))
-        self.assertEqual(config.viewers('ground_truth', False), ())
+        self.assertEqual(config.viewers('ground_truth', True), ('camera', 'mapping'))
+        self.assertEqual(config.viewers('ground_truth', False), ('mapping',))
         only_specific = replace(
-            config, camera=CameraOptions(False, False, True), perception=PerceptionOptions(True, False, False)
+            config,
+            camera=CameraOptions(False, False, True),
+            perception=PerceptionOptions(True, False, False),
+            mapping=MappingOptions(False, False, False),
         )
         self.assertEqual(only_specific.viewers('ground_truth', True), ())
         self.assertEqual(only_specific.viewers('perception', True), ('camera',))
@@ -215,7 +225,7 @@ class ShowcaseTests(unittest.TestCase):
             self.assertFalse(viewer.active)
 
     def test_missing_optional_library_exits_only_the_viewer(self):
-        for name, module in (('camera', 'cv2'), ('perception', 'open3d')):
+        for name, module in (('camera', 'cv2'), ('perception', 'open3d'), ('mapping', 'open3d')):
             parent, child = socket.socketpair()
             with (
                 parent,

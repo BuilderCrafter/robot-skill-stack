@@ -2,6 +2,7 @@
 
 from multiprocessing.connection import Connection
 import sys
+import time
 
 import numpy as np
 
@@ -87,38 +88,33 @@ class CameraWindow:
         self.cv.destroyAllWindows()
 
 
-class PerceptionWindow:
+class GeometryWindow:
     def __init__(self):
         import open3d as o3d
 
         self.o3d, self.vis = o3d, None
 
-    def draw(self, packet):
-        clouds, wires = packet
+    def display(self, geometries, initial_bounds=None):
         first = self.vis is None
         if first:
-            if not (clouds or wires):
+            if not geometries:
                 return
             self.vis = self.o3d.visualization.Visualizer()
-            if not self.vis.create_window('Showcase - semantic perception', width=840, height=600):
+            if not self.vis.create_window(self.title, width=840, height=600):
                 raise RuntimeError('Open3D could not create a desktop window')
             self.vis.get_render_option().background_color = np.array([0.055, 0.065, 0.08])
             self.vis.get_render_option().point_size = 3.0
         self.vis.clear_geometries()
-        g, u = self.o3d.geometry, self.o3d.utility
-        if clouds:
-            cloud = g.PointCloud()
-            cloud.points = u.Vector3dVector(np.concatenate([points for points, _ in clouds]))
-            cloud.colors = u.Vector3dVector(np.concatenate([np.tile(c, (len(p), 1)) for p, c in clouds]))
-            # Candidate colors take precedence over coincident neutral fused points.
-            cloud.remove_duplicated_points()
-            self.vis.add_geometry(cloud, reset_bounding_box=False)
-        for points, edges, color in wires:
-            lines = g.LineSet(u.Vector3dVector(points), u.Vector2iVector(edges))
-            lines.paint_uniform_color(color)
-            self.vis.add_geometry(lines, reset_bounding_box=False)
+        for geometry in geometries:
+            self.vis.add_geometry(geometry, reset_bounding_box=False)
         if first:
-            self.vis.reset_view_point(True)
+            # Frame the full mapping workspace once, even if the first map contains a single cube.
+            if initial_bounds is not None:
+                anchors = self.o3d.geometry.PointCloud(self.o3d.utility.Vector3dVector(initial_bounds))
+                self.vis.add_geometry(anchors, reset_bounding_box=True)
+                self.vis.remove_geometry(anchors, reset_bounding_box=False)
+            else:
+                self.vis.reset_view_point(True)
         self.vis.update_renderer()
 
     def alive(self):
@@ -127,6 +123,48 @@ class PerceptionWindow:
     def close(self):
         if self.vis is not None:
             self.vis.destroy_window()
+
+
+class PerceptionWindow(GeometryWindow):
+    title = 'Showcase - semantic perception'
+
+    def draw(self, packet):
+        clouds, wires = packet
+        g, u = self.o3d.geometry, self.o3d.utility
+        geometries = []
+        if clouds:
+            cloud = g.PointCloud()
+            cloud.points = u.Vector3dVector(np.concatenate([points for points, _ in clouds]))
+            cloud.colors = u.Vector3dVector(np.concatenate([np.tile(c, (len(p), 1)) for p, c in clouds]))
+            # Candidate colors take precedence over coincident neutral fused points.
+            cloud.remove_duplicated_points()
+            geometries.append(cloud)
+        for points, edges, color in wires:
+            lines = g.LineSet(u.Vector3dVector(points), u.Vector2iVector(edges))
+            lines.paint_uniform_color(color)
+            geometries.append(lines)
+        self.display(geometries)
+
+
+class MappingWindow(GeometryWindow):
+    title = 'Showcase - spatial mapping and placement'
+
+    def __init__(self):
+        super().__init__()
+        self.next_expiry = float('inf')
+
+    def draw(self, packet):
+        from .mapping import mapping_geometries
+
+        self.packet = packet
+        geometries, self.next_expiry = mapping_geometries(self.o3d, packet, time.monotonic())
+        self.display(geometries, packet['bounds'])
+
+    def alive(self):
+        # Evidence can expire without another publication or while the sender is stalled.
+        if time.monotonic() >= self.next_expiry:
+            self.draw(self.packet)
+        return super().alive()
 
 
 def serve(connection, window):
@@ -145,7 +183,9 @@ def serve(connection, window):
 def main(name, fd):
     with Connection(int(fd)) as connection:
         try:
-            window = CameraWindow() if name == 'camera' else PerceptionWindow()
+            window = {'camera': CameraWindow, 'perception': PerceptionWindow, 'mapping': MappingWindow}[
+                name
+            ]()
             serve(connection, window)
         except Exception as exc:
             print(

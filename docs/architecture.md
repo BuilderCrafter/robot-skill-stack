@@ -19,7 +19,7 @@ Camera / USD geometry → MappingService → MappingReadView → occupancy queri
 | Execute a command | [RobotRuntime](../robot_skill_stack/runtime/runtime.py), `execute_async` | Resolves a registered skill and admits one operation at a time. GUI controls and [behavior trees](../robot_skill_stack/orchestration/behavior_trees) call the same skills. |
 | Build a detector | [Perception factory](../robot_skill_stack/world/perception/factory.py), `build_perception_provider` | Builds V1 from one camera, or multiview from a rig. Isaac supplies the camera adapters and constructs the separate ground-truth provider. |
 | Maintain semantic state | [World model package](../robot_skill_stack/world/model) | The updater applies fresh observations. The model stores identities, geometry, visibility, attachment and placement hints. |
-| Publish occupancy | [Spatial mapping package](../robot_skill_stack/world/spatial_mapping), `MappingService` | Publishes fixed-time occupancy views for Place. Only global motion requests obstacle products. |
+| Publish occupancy | [Spatial mapping package](../robot_skill_stack/world/spatial_mapping), `MappingService` | Publishes fixed-time occupancy views for Place. Global motion requests obstacle products automatically. Showcase profiles can also request them for display. |
 | Own simulator resources | [ObservationRuntime](../robot_skill_stack/integrations/isaac/observation_runtime.py) | Coordinates Kit updates, physics callbacks, camera sharing, worker publication and timeline changes. |
 
 The SDK-free modules under `world`, `manipulation`, `runtime` and `orchestration` contain the

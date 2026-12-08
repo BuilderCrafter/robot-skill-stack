@@ -22,6 +22,7 @@ stride = 2
 [spatial_mapping]
 source = "rgbd"
 automatic_robot_filter = true
+extract_obstacles = true
 
 [visualization]
 enabled = true
@@ -36,3 +37,8 @@ segmentation = false
 fused_cloud = true
 object_clouds = true
 fitted_primitives = true
+
+[visualization.mapping]
+occupied_voxels = true
+obstacle_boxes = true
+placement_candidates = true

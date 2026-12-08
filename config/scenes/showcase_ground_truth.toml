@@ -1,0 +1,32 @@
+# Open scenes/playground.usd. Direct motion supports Pick and Place.
+[robot]
+backend = "franka"
+prim_path = "/Franka"
+
+[world]
+provider = "ground_truth"
+
+[scene]
+support_plane_z = 0.0
+workspace_min = [0.20, -0.40, 0.0]
+workspace_max = [0.70, 0.40, 0.22]
+
+[ground_truth]
+objects_root = "/World/Objects"
+
+[ground_truth.objects.cube]
+prim_path = "/World/Objects/Cube"
+size = [0.05, 0.05, 0.05]
+
+[spatial_mapping]
+source = "ground_truth"
+extract_obstacles = true
+
+[visualization]
+enabled = true
+update_hz = 2.0
+
+[visualization.mapping]
+occupied_voxels = true
+obstacle_boxes = true
+placement_candidates = true

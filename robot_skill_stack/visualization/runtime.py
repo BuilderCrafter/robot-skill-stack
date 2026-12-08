@@ -1,10 +1,11 @@
-"""Showcase taps for already-admitted camera frames and semantic results."""
+"""Showcase taps for camera exposures, published world data and placement decisions."""
 
 from dataclasses import replace
 from functools import partial, wraps
 import logging
 import os
 
+from .mapping import mapping_packet, placement_marker
 from .packets import CameraSample, camera_packet, scene_packet
 from .transport import ViewerProcess
 
@@ -27,13 +28,15 @@ def _viewer_only(method):
 
 class Showcase:
     @classmethod
-    def start(cls, config, provider, semantic_paths, has_mapping_cameras):
-        names = config.viewers(provider, has_mapping_cameras)
+    def start(cls, config, provider, semantic_paths, has_mapping_cameras, extracts_boxes=False):
+        names = config.viewers(provider, has_mapping_cameras, extracts_boxes)
         if not names:
             return None
         if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             LOG.warning('Showcase windows unavailable: no graphical desktop display')
             return None
+        if not extracts_boxes:
+            config = replace(config, mapping=replace(config.mapping, obstacle_boxes=False))
         viewers = {}
         for name in names:
             try:
@@ -51,6 +54,9 @@ class Showcase:
         )
         self.camera = viewers.get('camera')
         self.perception = viewers.get('perception')
+        self.mapping = viewers.get('mapping')
+        self.marker = None
+        self._last_mapping_key = None
         self.images = {}
 
     @_viewer_only
@@ -104,9 +110,41 @@ class Showcase:
                 return
             scene.offer(partial(scene_packet, result, self.multiview, self.config.perception))
 
+    @_viewer_only
+    def placement(self, generation, target, result):
+        if self.config.mapping.placement_candidates and self.mapping is not None and self.mapping.active:
+            self.marker = placement_marker(generation, target, result)
+
+    @_viewer_only
+    def update_mapping(self, source):
+        """Read the service after publication. A placement-only session needs no snapshot."""
+        viewer = self.mapping
+        if viewer is None or not viewer.due(reserve=True):
+            return
+        generation = source.generation
+        if self.marker is not None and self.marker['generation'] != generation:
+            self.marker = None
+        options = self.config.mapping
+        view, valid_until = None, 0.0
+        if options.occupied_voxels or options.obstacle_boxes:
+            current = source.snapshot()
+            if current.generation == generation and current.health['fresh']:
+                limit = current.stale_after
+                if source.settings.source == 'rgbd':
+                    limit = min(limit, source.settings.max_frame_age)
+                valid_until = current.timestamp + limit
+                if current.evaluated_at < valid_until:
+                    view = current
+        key = (generation, None if view is None else (view.revision, view.timestamp), self.marker)
+        if key != self._last_mapping_key:
+            self._last_mapping_key = key
+            bounds = (source.settings.bounds_min, source.settings.bounds_max)
+            viewer.offer(partial(mapping_packet, generation, view, valid_until, options, self.marker, bounds))
+
     def close(self):
-        for viewer in (self.camera, self.perception):
+        for viewer in (self.camera, self.perception, self.mapping):
             if viewer is not None:
                 viewer.close()
-        self.camera = self.perception = None
+        self.camera = self.perception = self.mapping = None
+        self.marker = self._last_mapping_key = None
         self.images.clear()

@@ -117,6 +117,11 @@ class MappingReadView:
     obstacles: ObstaclePacket | None = None
     inferred: object = None
 
+    @property
+    def published_occupancy(self) -> OccupancySnapshot:
+        """Immutable dense grid as classified at publication, before read-time expiry."""
+        return self._snapshot
+
     spec = property(lambda self: self._snapshot.spec)
     timestamp = property(lambda self: self._snapshot.timestamp)
     revision = property(lambda self: self._snapshot.revision)

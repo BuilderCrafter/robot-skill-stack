@@ -22,7 +22,7 @@ and reuses the compatible stage and robot.
 | `[perception]` | V1 requires `camera_prim_path`. `resolution` defaults to `[640, 480]`. |
 | `[multi_view]` | Set `camera_prim_paths` to one or more distinct absolute USD camera paths. Defaults include `resolution = [640, 480]`, `max_skew = 0.025` s, `stride = 2` and `voxel_size = 0.002` m. All listed cameras must supply an eligible exposure. |
 | `[ground_truth]` | GT semantics require `objects_root`. Optional `[ground_truth.objects.<id>]` entries specify `prim_path` and may override `size` and `graspable`. |
-| `[spatial_mapping]` | Always initialized. `source` selects `"ground_truth"` (default when omitted) or `"rgbd"`. `bounds_min`, `bounds_max`, `voxel_size` and the sampling budgets define coverage. The default mapping rate is 2 Hz. |
+| `[spatial_mapping]` | Always initialized. `source` selects `"ground_truth"` (default when omitted) or `"rgbd"`. `bounds_min`, `bounds_max`, `voxel_size` and the sampling budgets define coverage. The default mapping rate is 2 Hz. On the showcase branch, `extract_obstacles = true` explicitly requests cuboids with direct motion. [Showcase profiles and display settings](showcase.md) |
 | `[motion]` | `strategy` selects `"direct"` (default) or `"global"`. Global defaults to `rrt_seed = 123456` and `rrt_max_iterations = 10000`. |
 
 When migrating an older profile, remove the retired `enabled` key from `[spatial_mapping]`.
